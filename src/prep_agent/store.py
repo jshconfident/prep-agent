@@ -12,7 +12,7 @@ import json
 import re
 import shutil
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +21,13 @@ DEFAULT_DATA_DIR = ROOT / "data" / "sample"
 KST_SUFFIX = "+09:00"
 
 
+KST = timezone(timedelta(hours=9))
+
+
 def parse_dt(value: str) -> datetime:
-    return datetime.fromisoformat(value)
+    """ISO8601; a time without offset (a model often drops '+09:00') is read as KST."""
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=KST)
 
 
 def is_briefing_for(filename: str, target: str) -> bool:

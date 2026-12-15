@@ -208,6 +208,37 @@ def scope_checks() -> dict[str, bool]:
                                                        "new_end": "2026-12-16T17:00:00+09:00"}}, store) is not None,
         "brief: repeated filler detected": _repetitive(bad),
         **email_scope_checks(),
+        **robustness_checks(),
+    }
+
+
+def robustness_checks() -> dict[str, bool]:
+    from prep_agent.runner import validate_action
+    from prep_agent.store import Store, parse_dt
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s0")
+    store = Store.load(ROOT / "runs" / "_test_robust", sc["now"])
+    tools = {t.name: t for g in build_tools(store, ROOT / "runs" / "_test_workspace").values() for t in g}
+    rec = lambda d, ev: tools["record_decision"].invoke(  # noqa: E731
+        {"target_id": "evt-02", "decision": d, "reason": "r", "evidence": ev})
+    first = rec("PREP", ["notes/2026-11-25_hanbit-vc.md"])
+    asked = rec("SKIP", ["mail-102"])      # unrelated mail: explained and refused
+    again = rec("SKIP", ["mail-102"])      # again: still cannot overturn PREP
+    last = [a for a in store.read_audit() if a["kind"] == "decision"][-1]
+    reply = mail(body="정유나 팀장님, 확인했습니다.")
+    store.audit("action_executed", name="send_email", args={**reply["args"]})
+    rej_store = Store.load(ROOT / "runs" / "_test_robust2", sc["now"])
+    rej_store.audit("approval", tool="send_email", args=reply["args"],
+                    decision={"type": "reject", "message": "고객사 메일은 영업 담당이 보낸다"})
+    return {
+        "robust: naive time read as KST": parse_dt("2026-12-16T10:00:00").utcoffset() is not None,
+        "robust: bad tool argument returns an error, not a crash": tools["list_events"].invoke(
+            {"start": "내일 아침", "end": "2026-12-16T12:00:00+09:00"}).startswith("도구 오류"),
+        "evidence: unrelated mail refused first": first.startswith("기록됨") and asked.startswith("기록 안 됨"),
+        "evidence: unrelated mail cannot overturn PREP": again.startswith("기록 안 됨") and last["decision"] == "PREP",
+        "send: same mail twice blocked": "이미 메일을 보냈다" in (validate_action(reply, store) or ""),
+        "send: re-proposal after user rejection blocked": "이미 거절" in (validate_action(reply, rej_store) or ""),
     }
 
 

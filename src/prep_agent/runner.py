@@ -88,6 +88,18 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
             return f"{field_name} 는 이메일 주소 문자열의 리스트여야 한다 (받은 값: {json.dumps(value, ensure_ascii=False)})."
     if not to:
         return "수신자(to)가 비어 있다."
+    # never send the same mail twice, never re-propose what the user just rejected
+    want = {a.strip().lower() for a in to}
+    for a in store.read_audit():
+        if a["kind"] == "action_executed" and a["name"] == "send_email" \
+                and {x.lower() for x in a["args"].get("to", [])} == want:
+            return (f"{', '.join(sorted(want))} 에게는 이번 실행에서 이미 메일을 보냈다(제목 '{a['args'].get('subject')}'). "
+                    "같은 메일을 다시 보내지 마라.")
+        if a["kind"] == "approval" and a["tool"] == "send_email" and a["decision"].get("type") == "reject" \
+                and not str(a["decision"].get("message", "")).startswith("[자동") \
+                and isinstance(a["args"].get("to"), list) and {str(x).lower() for x in a["args"]["to"]} == want:
+            return (f"사용자가 {', '.join(sorted(want))} 에게 보내는 메일을 이번 실행에서 이미 거절했다"
+                    f"(이유: {a['decision'].get('message') or '없음'}). 같은 상대에게 다시 제안하지 말고, 거절 이유가 정한 방식을 따르라.")
     recipients = [a.strip().lower() for a in to + cc]
     bad = [a for a in recipients if not EMAIL_RE.match(a)]
     if bad:
@@ -375,6 +387,13 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             evidence_of[a["target_id"]] = a.get("evidence", [])
     replied = {p["args"].get("in_reply_to") for p in proposed if p["name"] == "send_email"}
     replied |= {m.get("in_reply_to") for m in store.sent}
+    # a mail proposed (approved or rejected) to the original sender in this run also counts:
+    # the model often omits in_reply_to, and a rejected reply must not be pushed again
+    addressed = {str(a).strip().lower() for p in proposed if p["name"] == "send_email"
+                 for a in (p["args"].get("to") or []) if isinstance(p["args"].get("to"), list)}
+    for m in store.inbox:
+        if m["from"]["email"].lower() in addressed:
+            replied.add(m["id"])
     # handing it to a colleague (e.g. a learned "the sales lead replies to customers") also counts as handled
     delegated = any(p["name"] == "send_email" and isinstance(p["args"].get("to"), list) and p["args"]["to"]
                     and all(str(a).lower().endswith("@" + (own or "")) for a in p["args"]["to"]) for p in proposed)
