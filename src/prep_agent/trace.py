@@ -113,7 +113,9 @@ def write_trace(run_dir: Path) -> Path:
     L += [f"- {e['name']}: `{_short(e['args'], 220)}`" for e in executed] or ["- 없음"]
     prefs = [a for a in audit if a["kind"] == "preference_saved"]
     if prefs:
-        L += ["", "## 7. 학습된 선호 (메모리 저장)", ""] + [f"- {p['preference']}" for p in prefs]
+        L += ["", "## 7. 학습된 선호 (메모리 저장)", ""] + [
+            f"- {p['preference']}" + (" — 에이전트가 저장하지 않아 러너가 거절 사유 원문을 보완 저장" if p.get("by") == "runner_fallback" else "")
+            for p in prefs]
     outputs = end.get("outputs", [])
     L += ["", "## 8. 생성된 결과물", ""] + ([f"- `{o}`" for o in outputs] or ["- 없음"])
     final_p = run_dir / "final.md"

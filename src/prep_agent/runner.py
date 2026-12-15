@@ -276,6 +276,9 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             evidence_of[a["target_id"]] = a.get("evidence", [])
     replied = {p["args"].get("in_reply_to") for p in proposed if p["name"] == "send_email"}
     replied |= {m.get("in_reply_to") for m in store.sent}
+    # handing it to a colleague (e.g. a learned "the sales lead replies to customers") also counts as handled
+    delegated = any(p["name"] == "send_email" and isinstance(p["args"].get("to"), list) and p["args"]["to"]
+                    and all(str(a).lower().endswith("@" + (own or "")) for a in p["args"]["to"]) for p in proposed)
     unanswered = []
     for t, d in decided.items():
         if d != "ACT":
@@ -285,10 +288,22 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             if (m and m in store.inbox and m["from"]["email"].split("@")[-1] != own
                     and ev_id not in replied and ev_id not in unanswered):
                 unanswered.append(ev_id)
-    if unanswered:
-        gaps.append(f"ACT 의 근거인 외부 요청 메일 {', '.join(unanswered)} 에 회신 제안이 없다. 상대가 답을 기다리는 메일이면 "
-                    "send_email(원 발신자, 원 메일 cc 유지, in_reply_to=메일 id)로 회신을 제안하라. 일정 변경을 확정하는 내용은 "
-                    "그 변경이 승인된 뒤에만 쓴다. 회신이 필요 없으면 판단 이유에 그 이유를 남겨라.")
+    if unanswered and not delegated:
+        gaps.append(f"ACT 의 근거인 외부 요청 메일 {lab(unanswered)} 에 회신이나 전달 제안이 없다. 상대가 답을 기다리면, "
+                    "프로필·학습된 선호에 따라 회신(원 발신자, cc 유지, in_reply_to=메일 id)하거나 담당자에게 전달하는 send_email 을 제안하라. "
+                    "학습된 선호가 직접 회신을 막으면 그 선호를 따른다. 일정 변경을 확정하는 내용은 그 변경이 승인된 뒤에만 쓴다.")
+    trig = sc["trigger"]
+    if trig["type"] == "email_received" and decided.get(trig["email_id"]) == "PREP" and not delegated:
+        m = store.get_email(trig["email_id"])
+        if m and m["from"]["email"].split("@")[-1] != own and trig["email_id"] not in replied:
+            gaps.append(f"외부에서 온 메일 {lab([trig['email_id']])} 을 PREP 으로만 두면 상대는 답을 받지 못한다. 상대가 답을 기다리면 "
+                        "프로필·학습된 선호가 정한 방식대로(직접 회신 또는 담당자에게 전달) send_email 을 제안하고 판단을 ACT 로 다시 "
+                        "기록하라. 답할 필요가 없으면 SKIP 과 그 이유를 기록하라.")
+    pending = unlearned_rejections(audit)
+    if pending:
+        gaps.append("사용자가 제안을 거절하며 이유를 남겼는데 선호로 저장하지 않았다: "
+                    + " / ".join(f"'{r}'" for r in pending)
+                    + ". 앞으로도 적용될 규칙이면 remember_preference 로 한 문장 규칙(누가·무엇을·어떻게)으로 저장하라.")
     acts = [t for t, d in decided.items() if d == "ACT"]
     gave_up = any(a["kind"] == "validation_giveup" for a in audit)
     if acts and not proposed and not gave_up:
@@ -297,6 +312,32 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                     "find_free_slots 로 확인 후 update_calendar_event 를 지금 호출하라. 승인 전에는 실행되지 않는다. "
                     "외부 행동이 필요 없다면 판단을 PREP 또는 SKIP 으로 다시 기록하라.")
     return gaps
+
+
+DEFAULT_REJECT_MESSAGES = {"사용자가 거절함", ""}
+LEARNED_HEADER = "## 학습된 선호 (승인 피드백에서 자동 저장)"
+
+
+def unlearned_rejections(audit: list[dict[str, Any]]) -> list[str]:
+    """Reasons the user gave when rejecting, if nothing was saved as a preference in this run."""
+    if any(a["kind"] == "preference_saved" for a in audit):
+        return []
+    out = []
+    for a in audit:
+        if a["kind"] == "approval" and a["decision"].get("type") == "reject":
+            msg = (a["decision"].get("message") or "").strip()
+            if msg not in DEFAULT_REJECT_MESSAGES and not msg.startswith("[자동") and msg not in out:
+                out.append(msg)
+    return out
+
+
+def learned_preferences(prof: Path) -> str:
+    if not prof.exists():
+        return ""
+    text = prof.read_text(encoding="utf-8")
+    if "## 학습된 선호" not in text:
+        return ""
+    return text.split("## 학습된 선호", 1)[1].split("\n", 1)[-1].strip()
 
 
 def self_check_message(gaps: list[str]) -> str:
@@ -394,11 +435,7 @@ def run_scenario(
     if use_policy and sc.get("approval_policy"):
         approver = scripted_approver(sc["approval_policy"], fallback=approver)
     store = Store.load(run_dir, sc["now"], data_dir, overlay=sc.get("overlay"))
-    learned = ""
-    if prof.exists():
-        ptext = prof.read_text(encoding="utf-8")
-        if "## 학습된 선호" in ptext:
-            learned = ptext.split("## 학습된 선호", 1)[1].split("\n", 1)[-1].strip()
+    learned = learned_preferences(prof)
     store.audit("run_start", run_id=run_id, scenario=sc["id"], trigger=sc["trigger"], now=sc["now"],
                 model=os.getenv("PREP_MODEL", DEFAULT_MODEL), prior_runs=prior_runs or [],
                 learned_preferences=learned)
@@ -466,7 +503,11 @@ def run_scenario(
                 resume[intr.id] = {"decisions": decisions}
             payload = Command(resume=resume)
 
-    result = drive({"messages": [HumanMessage(trigger_message(sc))]})
+    first = trigger_message(sc)
+    if learned:
+        # the memory file is in the system prompt too, but a small model misses it; repeat it where it looks
+        first += ("\n\n[메모리의 학습된 선호 — 사용자가 이전에 거절하며 알려준 규칙. 외부 행동 전에 반드시 따른다]\n" + learned)
+    result = drive({"messages": [HumanMessage(first)]})
     # Self-check: small local models tend to stop early. Look only at structural
     # gaps in this run's own record (never at expected answers) and ask the
     # agent to finish them, at most MAX_SELF_CHECKS times.
@@ -480,6 +521,13 @@ def run_scenario(
             break
         result = drive({"messages": [HumanMessage(self_check_message(gaps))]})
 
+    # Fallback outside the model: a reason the user typed must not be lost just because the model forgot to save it.
+    for reason in unlearned_rejections(store.read_audit()):
+        text = prof.read_text(encoding="utf-8")
+        if LEARNED_HEADER not in text:
+            text = text.rstrip() + f"\n\n{LEARNED_HEADER}\n"
+        prof.write_text(text.rstrip() + f"\n- {reason} (거절 사유 원문, {store.now.date().isoformat()})\n", encoding="utf-8")
+        store.audit("preference_saved", preference=reason, by="runner_fallback")
     if appended:
         prof.write_text(prof.read_text(encoding="utf-8").replace("\n\n" + extra_profile.strip() + "\n", "\n", 1),
                         encoding="utf-8")

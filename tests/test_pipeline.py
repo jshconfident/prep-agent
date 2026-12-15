@@ -123,7 +123,19 @@ def closed_loop_checks() -> dict[str, bool]:
     res = run_with_requirements(load_scenario("s11"), approver=auto_approver,
                                 workspace=ROOT / "runs" / "_test_ws_s11", fresh_workspace=True)
     s = score(res)
+    # fallback: s10 where the model forgets remember_preference -> runner keeps the user's reason
+    no_pref = [(n, a) for n, a in SCRIPT_S10 if n != "remember_preference"]
+    A.make_model = lambda: ScriptedModel(responses=[call(n, a, i) for i, (n, a) in enumerate(no_pref)]
+                                         + [AIMessage("완료")] * 10)
+    fb = run_scenario(load_scenario("s10"), approver=auto_approver, workspace=ROOT / "runs" / "_test_ws_fb",
+                      fresh_workspace=True)
+    fb_audit = res_audit(fb)
+    prof_text = (fb.workspace / "memory" / "AGENTS.md").read_text(encoding="utf-8")
     return {
+        "loop: forgotten preference asked by self-check": any(
+            a["kind"] == "self_check" and any("선호로 저장하지 않았다" in g for g in a["gaps"]) for a in fb_audit),
+        "loop: runner fallback saves user's reason": any(
+            a["kind"] == "preference_saved" and a.get("by") == "runner_fallback" for a in fb_audit) and "한동욱" in prof_text,
         "loop: prerequisite s10 ran first": len(res.prerequisites) == 1,
         "loop: preference present at s11 start": bool(s["loop"]["learned_before"]),
         "loop: learned rule followed": s["loop"]["rule_followed"],
