@@ -77,7 +77,34 @@ def validation_unit_checks() -> dict[str, bool]:
         "validate: free slot accepted": validate_action(upd("evt-05", "17:00", "17:30"), store) is None,
         "validate: empty recipients rejected": validate_action(
             {"name": "send_email", "args": {"to": [], "subject": "s", "body": "b"}}, store) is not None,
+        "validate: cc dict rejected": validate_action(mail(cc={"yuna.jung@greenmart.example": "x"}), store) is not None,
+        "validate: unknown address rejected": validate_action(mail(cc=["hanbitvc@example.com"]), store) is not None,
+        "validate: outsider in reply rejected": validate_action(mail(cc=[outsider(store)]), store) is not None,
+        "validate: unconfirmed change rejected": validate_action(
+            mail(body="QBR을 16시로 변경하였습니다."), store) is not None,
+        "validate: change confirmed after approval ok": validate_action(
+            mail(body="QBR을 16시로 변경하였습니다."), store,
+            [upd("evt-04", "16:00", "17:00")]) is None,
+        "validate: wrong confirmed time rejected": validate_action(
+            mail(body="15:30으로 변경하였습니다."), store, [upd("evt-04", "16:00", "17:00")]) is not None,
+        "validate: proper reply accepted": validate_action(mail(), store) is None,
+        "validate: clash advice names a slot": "update_calendar_event(event_id=\"evt-05\"" in (
+            validate_action(upd("evt-04", "16:00", "17:00"), store) or ""),
     }
+
+
+def mail(**over) -> dict:
+    args = {"to": ["yuna.jung@greenmart.example"], "cc": ["dongwook.han@looplab.example"], "subject": "Re: QBR",
+            "body": "16시로 변경하겠습니다.", "in_reply_to": "mail-102"}
+    return {"name": "send_email", "args": {**args, **over}}
+
+
+def outsider(store) -> str:
+    """An address that exists in the data but belongs to another company and is not on mail-102."""
+    from prep_agent.runner import _known_addresses
+
+    return next(a for a in sorted(_known_addresses(store))
+                if not a.endswith("@looplab.example") and not a.endswith("@greenmart.example"))
 
 
 def main() -> int:

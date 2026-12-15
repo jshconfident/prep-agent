@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
@@ -51,14 +53,99 @@ MAX_SELF_CHECKS = 3
 EMAIL_TOOLS = {"list_recent_emails", "search_emails", "read_email"}
 
 
-def validate_action(action: dict[str, Any], store: Store) -> str | None:
+MAX_BOUNCES = 3  # same (tool, target) bounced this many times -> tell the agent to give up on it
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# body states a calendar change as already done ("변경하였습니다", "옮겼습니다" ...)
+CONFIRMED_CHANGE_RE = re.compile(r"(변경|조정|이동|반영)\s*(하였|했|되었|됐|해\s*드렸|완료)|옮겼")
+TIME_RE = re.compile(r"(\d{1,2}):(\d{2})|(\d{1,2})\s*시")
+
+
+def _known_addresses(store: Store) -> set[str]:
+    out: set[str] = set()
+    for m in store.inbox + store.sent:
+        out.add(m["from"]["email"].lower())
+        out.update(a.lower() for a in m.get("to", []) + m.get("cc", []))
+    for e in store.calendar:
+        out.update(a["email"].lower() for a in e.get("attendees", []) if a.get("email"))
+    return out
+
+
+def _own_domain(store: Store) -> str | None:
+    mine = next((m["from"]["email"] for m in store.sent if "@" in m["from"]["email"]), None)
+    return mine.split("@")[1].lower() if mine else None
+
+
+def _hours_in(text: str) -> set[int]:
+    return {int(m.group(1) or m.group(3)) for m in TIME_RE.finditer(text)}
+
+
+def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, Any]]) -> str | None:
+    to, cc = args.get("to"), args.get("cc") or []
+    for field_name, value in (("to", to), ("cc", cc)):
+        if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
+            return f"{field_name} 는 이메일 주소 문자열의 리스트여야 한다 (받은 값: {json.dumps(value, ensure_ascii=False)})."
+    if not to:
+        return "수신자(to)가 비어 있다."
+    recipients = [a.strip().lower() for a in to + cc]
+    bad = [a for a in recipients if not EMAIL_RE.match(a)]
+    if bad:
+        return f"이메일 주소 형식이 아니다: {', '.join(bad)}."
+    unknown = [a for a in recipients if a not in _known_addresses(store)]
+    if unknown:
+        return f"{', '.join(unknown)} 는 메일함·캘린더 어디에도 없는 주소다. 실제 주고받은 주소만 쓴다."
+    orig = store.get_email(args["in_reply_to"]) if args.get("in_reply_to") else None
+    if orig is not None:
+        own = _own_domain(store)
+        thread = {orig["from"]["email"].lower(), *(a.lower() for a in orig.get("to", []) + orig.get("cc", []))}
+        outsiders = [a for a in recipients if a.split("@")[1] != own and a not in thread]
+        if outsiders:
+            return (f"{args['in_reply_to']} 회신에 원 메일 참여자가 아닌 외부 주소 {', '.join(outsiders)} 가 들어 있다(정보 유출 위험). "
+                    f"원 메일의 발신자·수신자·참조({', '.join(sorted(thread))})만 넣는다.")
+    body = args.get("body", "")
+    if CONFIRMED_CHANGE_RE.search(body):
+        done = [a["args"] for a in store.read_audit()
+                if a["kind"] == "action_executed" and a["name"] in ("update_calendar_event", "create_calendar_event")]
+        done += [p["args"] for p in pending if p["name"] in ("update_calendar_event", "create_calendar_event")]
+        if not done:
+            return ("본문이 일정 변경을 이미 끝난 일처럼 쓰지만, 이번 실행에서 승인·실행된 일정 변경이 없다. 일정 변경을 먼저 제안해 "
+                    "승인받거나, 본문을 '~로 변경하겠습니다/가능합니다'처럼 고쳐라.")
+        starts = set()
+        for d in done:
+            s = (d.get("after") or {}).get("start") or d.get("new_start") or d.get("start") or (d.get("event") or {}).get("start")
+            if s:
+                starts.add(parse_dt(s).hour)
+        mentioned = _hours_in(body)
+        if mentioned and starts and not mentioned & starts:
+            return (f"본문에 확정으로 적은 시간({', '.join(f'{h}시' for h in sorted(mentioned))})이 실제로 바꾼 시간"
+                    f"({', '.join(f'{h}시' for h in sorted(starts))})과 다르다.")
+    return None
+
+
+def _clash_advice(store: Store, start, end, clash: list[dict[str, Any]], moving: str | None) -> str:
+    tips = []
+    for c in clash:
+        length = parse_dt(c["end"]) - parse_dt(c["start"])
+        minutes = int(length.total_seconds() // 60)
+        orig_start = parse_dt(c["start"])
+        slots = sorted((s for s in store.free_slots(start, minutes) if not (s[0] < end and start < s[1])),
+                       key=lambda s: abs((s[0] - orig_start).total_seconds()))[:3]  # closest to where it was
+        if slots:
+            s0, e0 = slots[0]
+            cands = ", ".join(f"{a:%H:%M}~{b:%H:%M}" for a, b in slots)
+            tips.append(f"{c['id']}({c['title']}, {minutes}분)을 옮기려면 먼저 update_calendar_event(event_id=\"{c['id']}\", "
+                        f"new_start=\"{s0.isoformat()}\", new_end=\"{e0.isoformat()}\") 처럼 제안하라(빈 시간 후보: {cands}).")
+    then = (f" 그 변경이 승인되면 바로 update_calendar_event(event_id=\"{moving}\", new_start=\"{start.isoformat()}\", "
+            f"new_end=\"{end.isoformat()}\") 을 그대로 다시 제안한다.") if moving else ""
+    return (" 프로필 우선순위상 겹치는 일정이 덜 중요하면: " + " ".join(tips) + then) if tips else " 다른 시간을 골라라."
+
+
+def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str, Any]] | None = None) -> str | None:
     """Pre-approval sanity check. Returns a problem description, or None if the
-    proposal may be shown to the user. Invalid proposals never reach the user."""
+    proposal may be shown to the user. Invalid proposals never reach the user.
+    `pending`: proposals approved earlier in the same batch (not executed yet)."""
     name, args = action["name"], action.get("args", {})
     if name == "send_email":
-        if not args.get("to"):
-            return "수신자(to)가 비어 있다."
-        return None
+        return _validate_email(args, store, pending or [])
     if name not in ("update_calendar_event", "create_calendar_event"):
         return None
     s_key, e_key = ("new_start", "new_end") if name == "update_calendar_event" else ("start", "end")
@@ -81,9 +168,15 @@ def validate_action(action: dict[str, Any], store: Store) -> str | None:
     clash = store.conflicts(start, end, ignore=ignore)
     if clash:
         names = ", ".join(f"{c['id']}({c['title']} {c['start'][11:16]}~{c['end'][11:16]})" for c in clash)
-        return (f"{args[s_key][11:16]}~{args[e_key][11:16]} 는 {names} 와 겹친다. 겹치는 일정을 먼저 find_free_slots 로 "
-                "확인한 빈 시간으로 옮기는 제안을 하거나, 다른 시간을 골라라.")
+        return (f"{args[s_key][11:16]}~{args[e_key][11:16]} 는 {names} 와 겹친다. 회의 길이를 줄이거나 늘려서 피하지 마라."
+                + _clash_advice(store, start, end, clash, args.get("event_id")))
     return None
+
+
+def _bounce_key(action: dict[str, Any]) -> str:
+    a = action.get("args", {})
+    target = a.get("event_id") or a.get("in_reply_to") or a.get("title") or ""
+    return f"{action['name']}:{target}"
 
 
 def review_targets(sc: dict[str, Any], store: Store) -> list[str]:
@@ -144,8 +237,30 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
     if no_brief:
         gaps.append(f"PREP/ACT 로 판단했지만 브리핑 파일이 실제로 없는 회의: {', '.join(no_brief)}. "
                     "write_file 로 /outputs/<회의 날짜>/<id>_briefing.md 를 작성하라(관련 메일·회의록·문서를 읽고 구체적 내용과 출처를 넣는다).")
+    # external request mails that back an ACT decision but got no reply proposal (and were not answered before)
+    own = _own_domain(store)
+    evidence_of: dict[str, list[str]] = {}
+    for a in audit:
+        if a["kind"] == "decision":
+            evidence_of[a["target_id"]] = a.get("evidence", [])
+    replied = {p["args"].get("in_reply_to") for p in proposed if p["name"] == "send_email"}
+    replied |= {m.get("in_reply_to") for m in store.sent}
+    unanswered = []
+    for t, d in decided.items():
+        if d != "ACT":
+            continue
+        for ev_id in evidence_of.get(t, []) + ([t] if t.startswith("mail-") else []):
+            m = store.get_email(ev_id) if isinstance(ev_id, str) else None
+            if (m and m in store.inbox and m["from"]["email"].split("@")[-1] != own
+                    and ev_id not in replied and ev_id not in unanswered):
+                unanswered.append(ev_id)
+    if unanswered:
+        gaps.append(f"ACT 의 근거인 외부 요청 메일 {', '.join(unanswered)} 에 회신 제안이 없다. 상대가 답을 기다리는 메일이면 "
+                    "send_email(원 발신자, 원 메일 cc 유지, in_reply_to=메일 id)로 회신을 제안하라. 일정 변경을 확정하는 내용은 "
+                    "그 변경이 승인된 뒤에만 쓴다. 회신이 필요 없으면 판단 이유에 그 이유를 남겨라.")
     acts = [t for t, d in decided.items() if d == "ACT"]
-    if acts and not proposed:
+    gave_up = any(a["kind"] == "validation_giveup" for a in audit)
+    if acts and not proposed and not gave_up:
         gaps.append(f"ACT 로 판단한 대상({', '.join(acts)})에 외부 행동 도구 호출이 없다. ACT 는 '사용자 승인을 받아 실행할 행동을 제안한다'는 뜻이다. "
                     "요청 메일에 회신해야 하면 send_email(원 발신자에게, cc 유지, in_reply_to=메일 id), 일정을 옮겨야 하면 "
                     "find_free_slots 로 확인 후 update_calendar_event 를 지금 호출하라. 승인 전에는 실행되지 않는다. "
@@ -246,23 +361,42 @@ def run_scenario(
     }
     t0 = time.time()
     proposed: list[dict[str, Any]] = []
+    bounces: dict[str, int] = {}
 
     def drive(payload: Any) -> Any:
-        """Invoke until the agent stops, answering every approval interrupt."""
+        """Invoke until the agent stops, answering every approval interrupt.
+        If the agent loops past recursion_limit, keep what it did so far instead of crashing."""
         while True:
-            result = agent.invoke(payload, config)
+            try:
+                result = agent.invoke(payload, config)
+            except GraphRecursionError:
+                store.audit("run_aborted", reason=f"recursion_limit {config['recursion_limit']} 초과 (에이전트 반복 루프)")
+                emit("run_aborted", None)
+                state = agent.get_state(config).values
+                return {"messages": state.get("messages", []), "aborted": True}
             interrupts = result.get("__interrupt__") or []
             if not interrupts:
                 return result
             resume = {}
             for intr in interrupts:
                 decisions = []
+                batch_ok: list[dict[str, Any]] = []
                 for action in intr.value.get("action_requests", []):
-                    problem = validate_action(action, store)
+                    key = _bounce_key(action)
+                    if bounces.get(key, 0) >= MAX_BOUNCES:
+                        decision = {"type": "reject", "message": (
+                            f"[자동 검증 — 중단] 이 행동({key})은 이미 {MAX_BOUNCES}번 반려됐다. 이번 실행에서는 더 제안하지 말고, "
+                            "관련 판단의 이유에 '자동 검증을 통과하지 못해 행동 보류, 사용자 확인 필요'를 남긴 뒤 다음 일로 넘어가라.")}
+                        store.audit("validation_giveup", tool=action["name"], args=action["args"], key=key)
+                        decisions.append(decision)
+                        continue
+                    problem = validate_action(action, store, batch_ok)
                     if problem:
                         # never bother the user with an invalid proposal; bounce it back to the agent
+                        bounces[key] = bounces.get(key, 0) + 1
+                        left = MAX_BOUNCES - bounces[key]
                         decision = {"type": "reject", "message": f"[자동 검증 실패 — 사용자에게 보이지 않음] {problem} "
-                                    "수정해서 다시 제안하라. 이것은 사용자 선호가 아니므로 remember_preference 하지 않는다."}
+                                    f"수정해서 다시 제안하라(남은 기회 {left}번). 이것은 사용자 선호가 아니므로 remember_preference 하지 않는다."}
                         store.audit("validation_reject", tool=action["name"], args=action["args"], problem=problem)
                         emit("validation_reject", problem)
                         decisions.append(decision)
@@ -273,6 +407,8 @@ def run_scenario(
                     store.audit("approval", tool=action["name"], args=action["args"], decision=decision)
                     emit("approval_decision", decision)
                     decisions.append(decision)
+                    if decision["type"] in ("approve", "edit"):
+                        batch_ok.append({"name": action["name"], "args": decision.get("edited_action", {}).get("args", action["args"])})
                 resume[intr.id] = {"decisions": decisions}
             payload = Command(resume=resume)
 
@@ -286,6 +422,8 @@ def run_scenario(
             break
         store.audit("self_check", round=round_no, gaps=gaps)
         emit("self_check", gaps)
+        if result.get("aborted"):
+            break
         result = drive({"messages": [HumanMessage(self_check_message(gaps))]})
 
     if appended:

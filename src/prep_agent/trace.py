@@ -38,7 +38,11 @@ def write_trace(run_dir: Path) -> Path:
     L += [f"- run_id: `{start.get('run_id', run_dir.name)}`",
           f"- 기준 시각: {start.get('now', '')}",
           f"- 모델: {start.get('model', '')}",
-          f"- 소요: {end.get('seconds', '?')}초", ""]
+          f"- 소요: {end.get('seconds', '?')}초"]
+    aborted = [a for a in audit if a["kind"] == "run_aborted"]
+    if aborted:
+        L.append(f"- ⚠ 중단: {aborted[0]['reason']} — 그 시점까지의 기록")
+    L.append("")
 
     L += ["## 1. 입력 이벤트", "", "```json", json.dumps(start.get("trigger", {}), ensure_ascii=False, indent=2), "```", ""]
     human = next((m for m in msgs if m["type"] == "human"), None)
@@ -77,7 +81,8 @@ def write_trace(run_dir: Path) -> Path:
     decisions = [a for a in audit if a["kind"] == "decision"]
     L += ["## 4. 판단과 근거 (record_decision)", "", "| 대상 | 판단 | 이유 | 근거 |", "|---|---|---|---|"]
     for d in decisions:
-        L.append(f"| {d['target_id']} | **{d['decision']}** | {_short(d['reason'], 120)} | {', '.join(d.get('evidence', []))} |")
+        ev = ", ".join(d.get("evidence", [])) + (" (자동 보충)" if d.get("auto_evidence") else "")
+        L.append(f"| {d['target_id']} | **{d['decision']}** | {_short(d['reason'], 120)} | {ev} |")
     if not decisions:
         L.append("| — | — | 판단 기록 없음 | |")
     L.append("")

@@ -10,6 +10,7 @@ Groups
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -125,6 +126,8 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
         return _j(notes) if notes else "지난 회의록 없음"
 
     # ----------------------------------------------------------- DECIDE
+    empty_evidence_asked: dict[str, bool] = {}
+
     @tool
     def record_decision(
         target_id: str,
@@ -136,13 +139,30 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
         - PREP: 사용자가 들고 들어갈 브리핑/질문 준비가 필요함
         - ACT: 일정 변경·회신 등 외부 행동이 필요함 (브리핑을 함께 준비해도 됨)
         - SKIP: 개입하지 않음 (반복 일정, 개인 일정, 정보성 메일 등)
-        evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등. 비우면 기록되지 않는다(SKIP 도 근거 필요)."""
+        evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등. 반복·개인 일정처럼 일정 자체가 근거면 일정 id."""
+        target_id = target_id.strip()
         evidence = [e for e in (evidence or []) if str(e).strip()]
-        if not evidence:
-            return (f"기록 안 됨: {target_id} 의 evidence 가 비어 있다. 판단 근거(메일 id, 문서·회의록 경로, "
-                    "또는 일정 자체가 근거면 일정 id)를 넣어 다시 호출하라.")
-        store.audit("decision", target_id=target_id, decision=decision, reason=reason, evidence=evidence)
-        return f"기록됨: {target_id} → {decision}"
+        problem = None
+        if not re.fullmatch(r"[\w-]+", target_id):
+            problem = (f"target_id 는 대상 하나의 id 여야 한다(받은 값: {target_id!r}). "
+                       "대상마다 record_decision 을 따로 호출하라.")
+        elif store.get_event(target_id) is None and store.get_email(target_id) is None:
+            problem = f"{target_id} 는 없는 일정/메일 id 다."
+        auto_evidence = False
+        if not problem and not evidence:
+            # A SKIP of a routine event is backed by the event itself. For PREP/ACT ask once for real
+            # evidence; if the model still has none, record with the target id rather than loop forever.
+            if decision == "SKIP" or empty_evidence_asked.get(target_id):
+                evidence, auto_evidence = [target_id], True
+            else:
+                empty_evidence_asked[target_id] = True
+                problem = (f"{target_id} 를 {decision} 로 판단한 근거(메일 id, 문서·회의록 경로)를 evidence 에 넣어 다시 호출하라.")
+        if problem:
+            store.audit("decision_rejected", target_id=target_id, decision=decision, problem=problem)
+            return "기록 안 됨: " + problem
+        store.audit("decision", target_id=target_id, decision=decision, reason=reason, evidence=evidence,
+                    auto_evidence=auto_evidence)
+        return f"기록됨: {target_id} → {decision}" + (" (근거: 일정 자체)" if auto_evidence else "")
 
     # -------------------------------------------------------------- ACT
     @tool
