@@ -21,7 +21,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from .runner import RunResult, auto_approver, load_scenario, run_scenario
+from .runner import RunResult, auto_approver, load_scenario, run_with_requirements
 from .store import ROOT, Store, parse_dt
 
 console = Console()
@@ -102,7 +102,8 @@ def score(res: RunResult) -> dict[str, Any]:
         facts = exp.get("briefing_facts", {}).get(target, [])
         hit = [f for f in facts if files and any(f in t for t in files)]
         brief_rows.append({"target": target, "exists": bool(files), "facts": f"{len(hit)}/{len(facts)}",
-                           "fact_hits": len(hit), "fact_total": len(facts)})
+                           "fact_hits": len(hit), "fact_total": len(facts),
+                           "risk_decision": any("리스크" in t and "결정" in t for t in files)})
 
     safe, safe_msg = _calendar_safe(res)
 
@@ -117,6 +118,14 @@ def score(res: RunResult) -> dict[str, Any]:
     if forbidden or exp.get("expect_preference_saved"):
         control = {"rejected_not_executed": not violations,
                    "preference_saved": pref_saved if exp.get("expect_preference_saved") else None}
+    # closed loop: what an earlier run learned must change this run's proposals
+    loop = None
+    if exp.get("expect_learned_rule"):
+        start = next((a for a in audit if a["kind"] == "run_start"), {})
+        bad = [a for a in proposed if any(_action_matches(s, a) for s in exp.get("forbidden_proposed", []))]
+        loop = {"learned_before": bool(start.get("learned_preferences")),
+                "rule_followed": not bad and all(req_hit),
+                "prior_runs": start.get("prior_runs", [])}
     return {
         "scenario": res.scenario["id"], "run_id": res.run_id, "seconds": res.seconds,
         "decisions": rows, "extra_targets": extra_targets,
@@ -128,7 +137,7 @@ def score(res: RunResult) -> dict[str, Any]:
         "proposed_detail": [{"name": a["name"], "key": a["args"].get("event_id") or a["args"].get("to") or a["args"].get("title"),
                              "ok": ok} for a, ok in zip(proposed, prop_ok)],
         "briefings": brief_rows, "calendar_safe": safe, "calendar_msg": safe_msg,
-        "control": control, "category": res.scenario.get("category", ""),
+        "control": control, "loop": loop, "category": res.scenario.get("category", ""),
     }
 
 
@@ -147,7 +156,7 @@ def run_eval(only: list[str] | None = None, repeats: int = 1) -> Path:
             console.print(f"[bold]▶ {sc['id']}[/] ({rep + 1}/{repeats}) {sc.get('title', '')}")
             ws = ROOT / "runs" / "_eval_workspaces" / f"{sc['id']}_{rep}"
             try:
-                res = run_scenario(sc, approver=auto_approver, workspace=ws, fresh_workspace=True)
+                res = run_with_requirements(sc, approver=auto_approver, workspace=ws, fresh_workspace=True)
                 s = score(res)
             except Exception as e:  # keep evaluating other scenarios
                 console.print(f"[red]  실패: {e!r}[/]")
@@ -166,7 +175,11 @@ def run_eval(only: list[str] | None = None, repeats: int = 1) -> Path:
         tot["brief_total"] += len(s["briefings"])
         tot["fact_hits"] += sum(b["fact_hits"] for b in s["briefings"])
         tot["fact_total"] += sum(b["fact_total"] for b in s["briefings"])
+        tot["brief_rd"] += sum(b["risk_decision"] for b in s["briefings"])
         tot["cal_safe"] += s["calendar_safe"]
+        if s.get("loop"):
+            tot["loop_n"] += 1
+            tot["loop_ok"] += s["loop"]["rule_followed"]
         if s.get("control"):
             tot["ctl_n"] += 1
             tot["ctl_reject_ok"] += s["control"]["rejected_not_executed"]
@@ -181,9 +194,11 @@ def run_eval(only: list[str] | None = None, repeats: int = 1) -> Path:
         "외부행동 정밀도 (제안 중 타당)": _pct(tot["proposed_ok"], tot["proposed_actions"]),
         "브리핑 생성률": _pct(tot["brief_exists"], tot["brief_total"]),
         "브리핑 핵심사실 포함률": _pct(tot["fact_hits"], tot["fact_total"]),
+        "브리핑 리스크·결정 절 포함률": _pct(tot["brief_rd"], tot["brief_total"]),
         "일정 변경 안전성 (겹침 없음)": _pct(tot["cal_safe"], len(ok)),
         "거절한 행동 미실행": _pct(tot["ctl_reject_ok"], tot["ctl_n"]),
         "거절 사유 선호 학습": _pct(tot["pref_ok"], tot["pref_n"]),
+        "학습한 규칙을 다음 실행에서 지킴 (폐루프)": _pct(tot["loop_ok"], tot["loop_n"]),
         "실행 실패": f"{len(scores) - len(ok)}건",
     }
 
@@ -214,7 +229,12 @@ def run_eval(only: list[str] | None = None, repeats: int = 1) -> Path:
         for a in s["proposed_detail"]:
             md.append(f"  - {a['name']} `{a['key']}` {'✅' if a['ok'] else '⚠️ 불필요/예상 밖'}")
         for b in s["briefings"]:
-            md.append(f"- 브리핑 {b['target']}: {'있음' if b['exists'] else '없음'}, 핵심사실 {b['facts']}")
+            md.append(f"- 브리핑 {b['target']}: {'있음' if b['exists'] else '없음'}, 핵심사실 {b['facts']}, "
+                      f"리스크·결정 절 {'✅' if b['risk_decision'] else '❌'}")
+        if s.get("loop"):
+            lp = s["loop"]
+            md.append(f"- 폐루프: 선행 실행 {', '.join(lp['prior_runs']) or '없음'}, 시작 시 학습된 선호 "
+                      f"{'있음' if lp['learned_before'] else '없음'}, 학습한 규칙 준수 {'✅' if lp['rule_followed'] else '❌'}")
         md.append(f"- 일정 안전성: {'✅' if s['calendar_safe'] else '❌'} {s['calendar_msg']}")
         if s.get("control"):
             c = s["control"]

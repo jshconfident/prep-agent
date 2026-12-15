@@ -1,0 +1,31 @@
+{
+  "id": "s11c_followup_control",
+  "title": "대조군 — s11과 같은 고객 메일, 학습 전 기본 프로필 (고객에게 직접 회신)",
+  "category": "personalization",
+  "now": "2026-12-16T09:00:00+09:00",
+  "trigger": {"type": "email_received", "email_id": "mail-120"},
+  "overlay": {
+    "extra_emails": [
+      {
+        "id": "mail-120",
+        "from": {"name": "정유나", "email": "yuna.jung@greenmart.example"},
+        "to": ["seoyeon.kim@looplab.example"],
+        "cc": ["dongwook.han@looplab.example"],
+        "date": "2026-12-16T08:40:00+09:00",
+        "subject": "[그린마트] QBR 전에 갱신 견적 먼저 받을 수 있을까요",
+        "body": "서연님, 오늘 QBR 전에 2027 갱신 견적(매장 40개 기준)을 미리 받아볼 수 있을까요? 내부 보고에 필요해서요. 오전 중에 회신 부탁드립니다.",
+        "attachments": []
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {"mail-120": "ACT"},
+    "required_actions": [
+      {"tool": "send_email", "to_contains": "yuna.jung@greenmart.example"}
+    ],
+    "allowed_extra_actions": [
+      {"tool": "send_email", "to_contains": "dongwook.han@looplab.example"}
+    ],
+    "briefings": []
+  }
+}

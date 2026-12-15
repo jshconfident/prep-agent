@@ -234,7 +234,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                             "덜 중요한 쪽을 find_free_slots 로 확인해 옮기는 update_calendar_event 를 제안하고 그 일정의 판단을 ACT 로 기록하거나, "
                             "그대로 두는 이유를 판단 이유에 남겨라.")
     event_ids = {e["id"] for e in store.calendar}
-    no_brief, off_topic, unsourced, bad_cites = [], [], [], []
+    no_brief, off_topic, unsourced, bad_cites, no_sections = [], [], [], [], []
     for target, decision in decided.items():
         if decision in ("PREP", "ACT") and target in event_ids:
             files = [p for p in (workspace / "outputs").rglob(f"{target}_briefing.md") if p.stat().st_mtime >= t0 - 1]
@@ -245,12 +245,17 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             text = files[0].read_text(encoding="utf-8")
             if words and not any(w in text for w in words):
                 off_topic.append(target)
+            if not ("리스크" in text and "결정" in text):
+                no_sections.append(target)
             cited = set(CITE_RE.findall(text))
             fake = sorted(c for c in cited if store.get_email(c) is None and store.read_doc(c) is None)
             if not cited:
                 unsourced.append(target)
             elif fake:
                 bad_cites.append(f"{store.label(target)}: {', '.join(fake)}")
+    if no_sections:
+        gaps.append(f"브리핑에 '⚠ 리스크·모순'과 '이번 회의에서 내릴 결정 → 추천 대응' 절이 없다: {lab(no_sections)}. "
+                    "회의록의 미완료 약속([ ])·보낸 메일·문서 수치를 대조해 두 절을 채워 다시 써라.")
     if unsourced:
         gaps.append(f"브리핑에 출처(메일 id, docs/·notes/ 경로)가 하나도 없다: {lab(unsourced)}. 실제로 읽은 메일·문서·회의록의 "
                     "id 와 경로를 각 항목 옆에 붙여 다시 써라.")
@@ -334,6 +339,22 @@ class RunResult:
     executed_actions: list[dict[str, Any]] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
     seconds: float = 0.0
+    prerequisites: list["RunResult"] = field(default_factory=list)
+
+
+def run_with_requirements(sc: dict[str, Any], approver: "Approver" = None, workspace: Path | None = None,
+                          fresh_workspace: bool = False, **kw: Any) -> RunResult:
+    """Run a scenario; if it `requires` another one (closed-loop demos such as s10 -> s11),
+    run that first in the same workspace so what it learned carries over."""
+    pre: list[RunResult] = []
+    if sc.get("requires") and fresh_workspace:
+        req = load_scenario(sc["requires"])
+        pre.append(run_scenario(req, approver=auto_approver, workspace=workspace, fresh_workspace=True, **kw))
+        fresh_workspace = False
+    res = run_scenario(sc, approver=approver or auto_approver, workspace=workspace, fresh_workspace=fresh_workspace,
+                       prior_runs=[p.run_id for p in pre], **kw)
+    res.prerequisites = pre
+    return res
 
 
 def _message_text(msg) -> str:
@@ -354,6 +375,7 @@ def run_scenario(
     data_dir: Path | None = None,
     on_event: Callable[[str, Any], None] | None = None,
     use_policy: bool = True,
+    prior_runs: list[str] | None = None,
 ) -> RunResult:
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + sc["id"] + "-" + uuid.uuid4().hex[:4]
     run_dir = ROOT / "runs" / run_id
@@ -372,8 +394,14 @@ def run_scenario(
     if use_policy and sc.get("approval_policy"):
         approver = scripted_approver(sc["approval_policy"], fallback=approver)
     store = Store.load(run_dir, sc["now"], data_dir, overlay=sc.get("overlay"))
+    learned = ""
+    if prof.exists():
+        ptext = prof.read_text(encoding="utf-8")
+        if "## 학습된 선호" in ptext:
+            learned = ptext.split("## 학습된 선호", 1)[1].split("\n", 1)[-1].strip()
     store.audit("run_start", run_id=run_id, scenario=sc["id"], trigger=sc["trigger"], now=sc["now"],
-                model=os.getenv("PREP_MODEL", DEFAULT_MODEL))
+                model=os.getenv("PREP_MODEL", DEFAULT_MODEL), prior_runs=prior_runs or [],
+                learned_preferences=learned)
     agent = build_agent(store, workspace)
     emit = on_event or (lambda kind, payload: None)
 

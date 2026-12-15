@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
 
-from .runner import auto_approver, auto_rejecter, load_scenario, run_scenario
+from .runner import auto_approver, auto_rejecter, load_scenario, run_with_requirements
 from .store import ROOT, Store, prepare_workspace
 
 console = Console()
@@ -81,8 +81,11 @@ def cmd_run(args) -> None:
             console.print(f"[dim]  ↳ 자동 결정: {payload['type']}[/]")
 
     console.print("[dim]에이전트 실행 중... (1~3분)[/]")
-    res = run_scenario(sc, approver=approver, fresh_workspace=args.fresh, on_event=on_event,
-                       use_policy=args.approve != "ask")
+    if sc.get("requires"):
+        console.print(f"[dim]선행 시나리오 {sc['requires']}를 같은 작업공간에서 먼저 실행합니다"
+                      f"{'' if args.fresh else ' (--fresh 가 없으면 건너뜀: 이미 실행했다고 가정)'}.[/]")
+    res = run_with_requirements(sc, approver=approver, fresh_workspace=args.fresh, on_event=on_event,
+                                use_policy=args.approve != "ask")
     _print_result(res)
 
 

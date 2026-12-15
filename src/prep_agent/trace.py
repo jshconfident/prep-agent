@@ -39,6 +39,11 @@ def write_trace(run_dir: Path) -> Path:
           f"- 기준 시각: {start.get('now', '')}",
           f"- 모델: {start.get('model', '')}",
           f"- 소요: {end.get('seconds', '?')}초"]
+    if start.get("prior_runs"):
+        L.append(f"- 선행 실행(같은 작업공간): {', '.join(start['prior_runs'])}")
+    if start.get("learned_preferences"):
+        L.append("- 실행 시작 시 메모리에 있던 학습된 선호:")
+        L += [f"  {line}" for line in start["learned_preferences"].splitlines()]
     aborted = [a for a in audit if a["kind"] == "run_aborted"]
     if aborted:
         L.append(f"- ⚠ 중단: {aborted[0]['reason']} — 그 시점까지의 기록")

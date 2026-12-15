@@ -74,7 +74,8 @@ SCRIPT_S1 = [
                                "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
     ("send_email", {"to": ["yuna.jung@greenmart.example"], "cc": ["dongwook.han@looplab.example"], "subject": "Re: QBR",
                     "body": "16시로 변경했습니다.", "in_reply_to": "mail-102"}),
-    *[("write_file", {"file_path": f"/outputs/2026-12-16/{e}_briefing.md", "content": f"# {t}\n- 근거: {c}"})
+    *[("write_file", {"file_path": f"/outputs/2026-12-16/{e}_briefing.md",
+                      "content": f"# {t}\n## ⚠ 리스크·모순\n- 확인된 리스크 없음 ({c})\n## 이번 회의에서 내릴 결정 → 추천 대응\n- 없음 ({c})"})
       for e, t, c in (("evt-02", "한빛벤처스 미팅", "notes/2026-11-25_hanbit-vc.md"),
                       ("evt-06", "이도윤 인터뷰", "mail-103"),
                       ("evt-04", "그린마트 QBR", "mail-102"),
@@ -100,6 +101,32 @@ def daysheet_checks() -> dict[str, bool]:
         "mix-up: investor meeting keeps PREP": next(
             (a["decision"] for a in reversed(res_audit(res)) if a["kind"] == "decision" and a["target_id"] == "evt-02"),
             None) == "PREP",
+    }
+
+
+SCRIPT_S11 = [
+    ("read_email", {"email_id": "mail-120"}),
+    ("record_decision", {"target_id": "mail-120", "decision": "ACT", "reason": "학습된 선호: 고객 메일은 한동욱이 보냄",
+                         "evidence": ["mail-120"]}),
+    ("send_email", {"to": ["dongwook.han@looplab.example"], "subject": "그린마트 갱신 견적 요청 전달",
+                    "body": "동욱님, 그린마트 정유나 팀장이 갱신 견적을 요청했습니다. 회신 부탁드립니다.", "in_reply_to": "mail-120"}),
+]
+
+
+def closed_loop_checks() -> dict[str, bool]:
+    from prep_agent.evaluate import score
+    from prep_agent.runner import run_with_requirements
+
+    scripts = iter([[call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S10)] + [AIMessage("완료")] * 5,
+                    [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S11)] + [AIMessage("완료")] * 5])
+    A.make_model = lambda: ScriptedModel(responses=next(scripts))
+    res = run_with_requirements(load_scenario("s11"), approver=auto_approver,
+                                workspace=ROOT / "runs" / "_test_ws_s11", fresh_workspace=True)
+    s = score(res)
+    return {
+        "loop: prerequisite s10 ran first": len(res.prerequisites) == 1,
+        "loop: preference present at s11 start": bool(s["loop"]["learned_before"]),
+        "loop: learned rule followed": s["loop"]["rule_followed"],
     }
 
 
@@ -180,6 +207,7 @@ def main() -> int:
             a["kind"] == "validation_reject" for a in res_audit(res)),
         **validation_unit_checks(),
         **daysheet_checks(),
+        **closed_loop_checks(),
     }
     for k, v in checks.items():
         print(("PASS " if v else "FAIL ") + k)
