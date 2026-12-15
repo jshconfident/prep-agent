@@ -161,15 +161,19 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
         ev = store.get_event(target_id)
         if not problem and ev is not None:
             # a mail cited as evidence must plausibly be about this event (ask once, then accept)
+            cited_events = [store.get_event(str(x)) for x in evidence if store.get_event(str(x))]
             for e in evidence:
                 m = store.get_email(str(e))
                 key = f"{target_id}|{e}"
-                if m and not mail_matches_event(m, ev, store.own_email) and not mismatch_asked.get(key):
+                # a knock-on change may cite the other event's mail, as long as that event is cited too
+                related = any(mail_matches_event(m, ce, store.own_email) for ce in cited_events) if m else False
+                if m and not related and not mail_matches_event(m, ev, store.own_email) and not mismatch_asked.get(key):
                     mismatch_asked[key] = True
                     who = ", ".join(a.get("name") or a["email"] for a in ev.get("attendees", []))
                     problem = (f"근거 {e}(발신 {m['from']['name']} <{m['from']['email']}>, 제목 '{m['subject']}')는 "
                                f"{target_id}({ev['title']}, 참석자 {who})와 참석자·회사가 겹치지 않고 회의 이름도 언급하지 않는다. "
-                               "다른 일정에 관한 메일일 가능성이 높다. 이 일정 자체의 근거로 다시 판단하라.")
+                               "다른 일정에 관한 메일일 가능성이 높다. 이 일정 자체의 근거로 다시 판단하라. "
+                               "다른 일정의 변경 때문에 생긴 연쇄 조치라면 원인이 된 일정 id 도 evidence 에 함께 넣어라.")
                     break
         if problem:
             store.audit("decision_rejected", target_id=target_id, decision=decision, problem=problem)

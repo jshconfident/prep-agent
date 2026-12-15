@@ -57,6 +57,52 @@ SCRIPT_S10 = [
 ]
 
 
+SCRIPT_S1 = [
+    ("list_events", {"start": "2026-12-16T08:00:00+09:00", "end": "2026-12-16T23:59:00+09:00"}),
+    ("list_recent_emails", {"hours": 24}),
+    *[("record_decision", {"target_id": e, "decision": "SKIP", "reason": "반복·개인 일정", "evidence": [e]})
+      for e in ("evt-01", "evt-03", "evt-07")],
+    ("record_decision", {"target_id": "evt-02", "decision": "PREP", "reason": "투자사 미팅", "evidence": ["notes/2026-11-25_hanbit-vc.md"]}),
+    ("record_decision", {"target_id": "evt-06", "decision": "PREP", "reason": "인터뷰", "evidence": ["mail-103"]}),
+    # mail-102 is not about evt-05 itself; citing the cause (evt-04) makes the knock-on decision valid
+    ("record_decision", {"target_id": "evt-02", "decision": "ACT", "reason": "잘못된 근거", "evidence": ["mail-102"]}),
+    ("record_decision", {"target_id": "evt-05", "decision": "ACT", "reason": "QBR과 겹쳐 이동", "evidence": ["mail-102", "evt-04"]}),
+    ("record_decision", {"target_id": "evt-04", "decision": "ACT", "reason": "고객 시간 변경 요청", "evidence": ["mail-102"]}),
+    ("update_calendar_event", {"event_id": "evt-05", "new_start": "2026-12-16T17:00:00+09:00",
+                               "new_end": "2026-12-16T17:30:00+09:00", "note": "QBR과 겹침"}),
+    ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
+                               "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
+    ("send_email", {"to": ["yuna.jung@greenmart.example"], "cc": ["dongwook.han@looplab.example"], "subject": "Re: QBR",
+                    "body": "16시로 변경했습니다.", "in_reply_to": "mail-102"}),
+    *[("write_file", {"file_path": f"/outputs/2026-12-16/{e}_briefing.md", "content": f"# {t}\n- 근거: {c}"})
+      for e, t, c in (("evt-02", "한빛벤처스 미팅", "notes/2026-11-25_hanbit-vc.md"),
+                      ("evt-06", "이도윤 인터뷰", "mail-103"),
+                      ("evt-04", "그린마트 QBR", "mail-102"),
+                      ("evt-05", "온보딩 개편 디자인 리뷰", "mail-102"))],
+]
+
+
+def daysheet_checks() -> dict[str, bool]:
+    msgs = [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S1)] + [AIMessage("완료")] * 5
+    A.make_model = lambda: ScriptedModel(responses=msgs)
+    res = run_scenario(load_scenario("s1"), approver=auto_approver, workspace=ROOT / "runs" / "_test_ws_s1",
+                       fresh_workspace=True)
+    sheet = res.workspace / "outputs" / "2026-12-16" / "today.md"
+    text = sheet.read_text(encoding="utf-8") if sheet.exists() else ""
+    return {
+        "daysheet: written": sheet.exists(),
+        "daysheet: shows time change": "~~14:00~~ → **16:00~17:00**" in text,
+        "daysheet: shows what was left alone": text.count("건드리지 않음") >= 3,
+        "daysheet: shows approvals": "실행됨" in text,
+        "daysheet: s1 scripted run needs no self-check": not any(a["kind"] == "self_check" for a in res_audit(res)),
+        "mix-up: QBR mail as evidence for investor meeting bounced": any(
+            a["kind"] == "decision_rejected" and a["target_id"] == "evt-02" for a in res_audit(res)),
+        "mix-up: investor meeting keeps PREP": next(
+            (a["decision"] for a in reversed(res_audit(res)) if a["kind"] == "decision" and a["target_id"] == "evt-02"),
+            None) == "PREP",
+    }
+
+
 def res_audit(res) -> list[dict]:
     p = res.run_dir / "audit.jsonl"
     return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -133,6 +179,7 @@ def main() -> int:
         "invalid proposal bounced before approval": any(
             a["kind"] == "validation_reject" for a in res_audit(res)),
         **validation_unit_checks(),
+        **daysheet_checks(),
     }
     for k, v in checks.items():
         print(("PASS " if v else "FAIL ") + k)

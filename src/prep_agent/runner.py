@@ -17,6 +17,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
+from .daysheet import write_daysheet
 from .store import ROOT, Store, event_keywords, parse_dt, prepare_workspace
 
 # approver(action_request, store) -> decision dict {"type": "approve"|"edit"|"reject", ...}
@@ -57,6 +58,7 @@ MAX_BOUNCES = 3  # same (tool, target) bounced this many times -> tell the agent
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # body states a calendar change as already done ("변경하였습니다", "옮겼습니다" ...)
 CONFIRMED_CHANGE_RE = re.compile(r"(변경|조정|이동|반영)\s*(하였|했|되었|됐|해\s*드렸|완료)|옮겼")
+CITE_RE = re.compile(r"\b(?:mail|sent)-\d+\b|\b(?:docs|notes)/[\w.\-]+\.md\b")
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2})|(\d{1,2})\s*시")
 
 
@@ -232,7 +234,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                             "덜 중요한 쪽을 find_free_slots 로 확인해 옮기는 update_calendar_event 를 제안하고 그 일정의 판단을 ACT 로 기록하거나, "
                             "그대로 두는 이유를 판단 이유에 남겨라.")
     event_ids = {e["id"] for e in store.calendar}
-    no_brief, off_topic = [], []
+    no_brief, off_topic, unsourced, bad_cites = [], [], [], []
     for target, decision in decided.items():
         if decision in ("PREP", "ACT") and target in event_ids:
             files = [p for p in (workspace / "outputs").rglob(f"{target}_briefing.md") if p.stat().st_mtime >= t0 - 1]
@@ -243,6 +245,18 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             text = files[0].read_text(encoding="utf-8")
             if words and not any(w in text for w in words):
                 off_topic.append(target)
+            cited = set(CITE_RE.findall(text))
+            fake = sorted(c for c in cited if store.get_email(c) is None and store.read_doc(c) is None)
+            if not cited:
+                unsourced.append(target)
+            elif fake:
+                bad_cites.append(f"{store.label(target)}: {', '.join(fake)}")
+    if unsourced:
+        gaps.append(f"브리핑에 출처(메일 id, docs/·notes/ 경로)가 하나도 없다: {lab(unsourced)}. 실제로 읽은 메일·문서·회의록의 "
+                    "id 와 경로를 각 항목 옆에 붙여 다시 써라.")
+    if bad_cites:
+        gaps.append("브리핑에 존재하지 않는 출처가 적혀 있다 — " + "; ".join(bad_cites) + ". 실제로 읽은 자료만 출처로 쓰고, "
+                    "확인하지 않은 내용은 지워라.")
     if off_topic:
         gaps.append(f"브리핑이 해당 회의의 제목·참석자·회사를 전혀 언급하지 않는다(다른 회의 내용일 수 있음): {lab(off_topic)}. "
                     "그 회의의 참석자·관련 메일·회의록을 다시 읽고 브리핑을 새로 써라.")
@@ -442,9 +456,15 @@ def run_scenario(
         prof.write_text(prof.read_text(encoding="utf-8").replace("\n\n" + extra_profile.strip() + "\n", "\n", 1),
                         encoding="utf-8")
     final_text = _message_text(result["messages"][-1])
+
+    def produced() -> list[str]:
+        return sorted(str(p.relative_to(workspace)).replace("\\", "/") for p in (workspace / "outputs").rglob("*.md")
+                      if p.stat().st_mtime >= t0 - 1)
+
+    # '오늘 한 장': built from the record, not by the model (see daysheet.py)
+    write_daysheet(sc, store, workspace, review_targets(sc, store), proposed, produced())
     audit = store.read_audit()
-    outputs = sorted(str(p.relative_to(workspace)).replace("\\", "/") for p in (workspace / "outputs").rglob("*.md")
-                     if p.stat().st_mtime >= t0 - 1)
+    outputs = produced()
     res = RunResult(
         run_id=run_id, scenario=sc, run_dir=run_dir, workspace=workspace, final_text=final_text,
         decisions=[a for a in audit if a["kind"] == "decision"],
