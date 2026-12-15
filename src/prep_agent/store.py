@@ -37,6 +37,13 @@ class Store:
     calendar: list[dict[str, Any]] = field(default_factory=list)
     inbox: list[dict[str, Any]] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
+    # schedule triggers: the event ids under review (None = no scope limit, e.g. email triggers)
+    scope: list[str] | None = None
+    # events outside the scope that validation itself suggested moving (to clear a clash)
+    knock_on: set[str] = field(default_factory=set)
+
+    def in_scope(self, item_id: str) -> bool:
+        return self.scope is None or item_id in self.scope or item_id in self.knock_on
 
     # ------------------------------------------------------------------ setup
     @classmethod

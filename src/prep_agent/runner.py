@@ -18,7 +18,7 @@ from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
 from .daysheet import write_daysheet
-from .store import ROOT, Store, event_keywords, parse_dt, prepare_workspace
+from .store import ROOT, Store, event_keywords, mail_matches_event, parse_dt, prepare_workspace
 
 # approver(action_request, store) -> decision dict {"type": "approve"|"edit"|"reject", ...}
 Approver = Callable[[dict[str, Any], Store], dict[str, Any]]
@@ -132,6 +132,7 @@ def _clash_advice(store: Store, start, end, clash: list[dict[str, Any]], moving:
         slots = sorted((s for s in store.free_slots(start, minutes) if not (s[0] < end and start < s[1])),
                        key=lambda s: abs((s[0] - orig_start).total_seconds()))[:3]  # closest to where it was
         if slots:
+            store.knock_on.add(c["id"])  # moving it is now part of resolving an in-scope change
             s0, e0 = slots[0]
             cands = ", ".join(f"{a:%H:%M}~{b:%H:%M}" for a, b in slots)
             tips.append(f"{c['id']}({c['title']}, {minutes}분)을 옮기려면 먼저 update_calendar_event(event_id=\"{c['id']}\", "
@@ -141,11 +142,55 @@ def _clash_advice(store: Store, start, end, clash: list[dict[str, Any]], moving:
     return (" 프로필 우선순위상 겹치는 일정이 덜 중요하면: " + " ".join(tips) + then) if tips else " 다른 시간을 골라라."
 
 
+def _scope_problem(name: str, args: dict[str, Any], store: Store) -> str | None:
+    """Schedule triggers review a time window only. Outward actions must stay tied to the
+    events under review; anything about other events is left alone (shown to the user as
+    an out-of-scope action otherwise, which is exactly the over-intervention Prep avoids)."""
+    if store.scope is None:
+        return None
+    scope_evs = [e for e in (store.get_event(i) for i in store.scope) if e]
+    targets = ", ".join(store.label(i) for i in store.scope) or "없음"
+    own = store.own_email
+    if name == "update_calendar_event":
+        eid = args.get("event_id", "")
+        if store.get_event(eid) is not None and not store.in_scope(eid):
+            return (f"{store.label(eid)} 는 이번 검토 구간 밖 일정이다(대상: {targets}). 구간 밖 일정은 바꾸지 마라.")
+    if name == "create_calendar_event":
+        title = str(args.get("title", ""))
+        people = {str(a).lower() for a in (args.get("attendees") or [])} - {(own or "").lower()}
+        for e in store.calendar:
+            same_people = people & {a["email"].lower() for a in e.get("attendees", []) if a.get("email")}
+            same_name = any(w in title for w in event_keywords(e, own))
+            if same_people or same_name:
+                how = (f"시간을 바꿔야 하면 update_calendar_event(event_id=\"{e['id']}\") 를 쓴다."
+                       if store.in_scope(e["id"]) else "그 일정은 이번 검토 구간 밖이므로 아무것도 하지 마라.")
+                return f"새 일정 '{title}' 은 기존 일정 {store.label(e['id'])} 와 같은 회의로 보인다(중복 생성). {how}"
+    if name == "send_email":
+        orig = store.get_email(args["in_reply_to"]) if args.get("in_reply_to") else None
+        if orig is not None and not any(mail_matches_event(orig, e, own) for e in scope_evs):
+            return (f"{store.label(orig['id'])} 는 검토 대상 일정({targets}) 어느 것과도 관련이 없다. "
+                    "검토 구간 밖 일정에 관한 메일에는 이번 점검에서 회신하지 마라.")
+        own_dom = own.split("@")[1].lower() if own else None
+        related = {a["email"].lower() for e in scope_evs for a in e.get("attendees", []) if a.get("email")}
+        for m in store.inbox + store.sent:
+            if any(mail_matches_event(m, e, own) for e in scope_evs):
+                related |= {m["from"]["email"].lower(), *(a.lower() for a in m.get("to", []) + m.get("cc", []))}
+        rcpt = [str(a).strip().lower() for a in (args.get("to") or []) + (args.get("cc") or []) if isinstance(a, str)]
+        outside = [a for a in rcpt if "@" in a and a.split("@")[1] != own_dom and a not in related]
+        if outside:
+            return (f"외부 수신자 {', '.join(outside)} 는 검토 대상 일정({targets})의 참석자나 관련 메일 참여자가 아니다. "
+                    "이번 점검 범위 밖 상대에게는 메일을 보내지 마라.")
+    return None
+
+
 def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str, Any]] | None = None) -> str | None:
     """Pre-approval sanity check. Returns a problem description, or None if the
     proposal may be shown to the user. Invalid proposals never reach the user.
     `pending`: proposals approved earlier in the same batch (not executed yet)."""
     name, args = action["name"], action.get("args", {})
+    scope = _scope_problem(name, args, store)
+    if scope:
+        return scope
     if name == "send_email":
         return _validate_email(args, store, pending or [])
     if name not in ("update_calendar_event", "create_calendar_event"):
@@ -173,6 +218,26 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
         return (f"{args[s_key][11:16]}~{args[e_key][11:16]} 는 {names} 와 겹친다. 회의 길이를 줄이거나 늘려서 피하지 마라."
                 + _clash_advice(store, start, end, clash, args.get("event_id")))
     return None
+
+
+CITE_PAREN_RE = re.compile(r"\((?:출처|근거)[^)]*\)")
+LEAD_RE = re.compile(r"^(?:[-*]|\d+[.)])\s*(?:\[[ x]\]\s*)?(?:결정할 것\s*:\s*)?")
+
+
+def _repetitive(text: str) -> bool:
+    """True when the same point is pasted into 3+ sections (filler instead of analysis)."""
+    seen: dict[str, set[str]] = {}
+    section = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("#"):
+            section = s
+            continue
+        core = LEAD_RE.sub("", CITE_PAREN_RE.sub("", s)).strip()
+        core = re.split(r"\s*(?:→|->|이 아직|가 아직|을 아직|를 아직)", core)[0].strip()[:14]
+        if len(core) >= 6 and section:
+            seen.setdefault(core, set()).add(section)
+    return sum(1 for secs in seen.values() if len(secs) >= 3) >= 2
 
 
 def _bounce_key(action: dict[str, Any]) -> str:
@@ -234,7 +299,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                             "덜 중요한 쪽을 find_free_slots 로 확인해 옮기는 update_calendar_event 를 제안하고 그 일정의 판단을 ACT 로 기록하거나, "
                             "그대로 두는 이유를 판단 이유에 남겨라.")
     event_ids = {e["id"] for e in store.calendar}
-    no_brief, off_topic, unsourced, bad_cites, no_sections = [], [], [], [], []
+    no_brief, off_topic, unsourced, bad_cites, no_sections, thin, repeated = [], [], [], [], [], [], []
     for target, decision in decided.items():
         if decision in ("PREP", "ACT") and target in event_ids:
             files = [p for p in (workspace / "outputs").rglob(f"{target}_briefing.md") if p.stat().st_mtime >= t0 - 1]
@@ -253,9 +318,20 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                 unsourced.append(target)
             elif fake:
                 bad_cites.append(f"{store.label(target)}: {', '.join(fake)}")
+            elif all(c.startswith("notes/") for c in cited):
+                thin.append(target)
+            if _repetitive(text):
+                repeated.append(target)
     if no_sections:
         gaps.append(f"브리핑에 '⚠ 리스크·모순'과 '이번 회의에서 내릴 결정 → 추천 대응' 절이 없다: {lab(no_sections)}. "
                     "회의록의 미완료 약속([ ])·보낸 메일·문서 수치를 대조해 두 절을 채워 다시 써라.")
+    if thin:
+        gaps.append(f"브리핑 근거가 지난 회의록뿐이다: {lab(thin)}. 회의록의 미완료 약속은 '할 일'일 뿐 답이 아니다. "
+                    "search_docs·search_emails 로 그 약속에 해당하는 실제 수치·문서·최근 메일을 찾아 read_doc/read_email 로 읽고, "
+                    "구체적 숫자와 그 출처(docs/ 경로, 메일 id)를 넣어 브리핑을 다시 써라.")
+    if repeated:
+        gaps.append(f"브리핑의 여러 절에 같은 문장이 되풀이된다: {lab(repeated)}. 절마다 역할이 다르다 — 리스크·모순은 자료끼리 "
+                    "어긋나는 점, 결정은 회의에서 고를 선택지와 추천, 숫자·자료는 실제 수치다. 겹치는 줄을 지우고 새 근거로 채워라.")
     if unsourced:
         gaps.append(f"브리핑에 출처(메일 id, docs/·notes/ 경로)가 하나도 없다: {lab(unsourced)}. 실제로 읽은 메일·문서·회의록의 "
                     "id 와 경로를 각 항목 옆에 붙여 다시 써라.")
@@ -435,6 +511,8 @@ def run_scenario(
     if use_policy and sc.get("approval_policy"):
         approver = scripted_approver(sc["approval_policy"], fallback=approver)
     store = Store.load(run_dir, sc["now"], data_dir, overlay=sc.get("overlay"))
+    if sc["trigger"]["type"] == "schedule":
+        store.scope = review_targets(sc, store)
     learned = learned_preferences(prof)
     store.audit("run_start", run_id=run_id, scenario=sc["id"], trigger=sc["trigger"], now=sc["now"],
                 model=os.getenv("PREP_MODEL", DEFAULT_MODEL), prior_runs=prior_runs or [],

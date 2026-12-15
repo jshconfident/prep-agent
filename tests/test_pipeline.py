@@ -76,7 +76,7 @@ SCRIPT_S1 = [
                     "body": "16시로 변경했습니다.", "in_reply_to": "mail-102"}),
     *[("write_file", {"file_path": f"/outputs/2026-12-16/{e}_briefing.md",
                       "content": f"# {t}\n## ⚠ 리스크·모순\n- 확인된 리스크 없음 ({c})\n## 이번 회의에서 내릴 결정 → 추천 대응\n- 없음 ({c})"})
-      for e, t, c in (("evt-02", "한빛벤처스 미팅", "notes/2026-11-25_hanbit-vc.md"),
+      for e, t, c in (("evt-02", "한빛벤처스 미팅", "notes/2026-11-25_hanbit-vc.md, docs/metrics_2026Q4.md"),
                       ("evt-06", "이도윤 인터뷰", "mail-103"),
                       ("evt-04", "그린마트 QBR", "mail-102"),
                       ("evt-05", "온보딩 개편 디자인 리뷰", "mail-102"))],
@@ -179,6 +179,34 @@ def validation_unit_checks() -> dict[str, bool]:
             store.get_email("mail-102"), store.get_event("evt-04"), store.own_email),
         "validate: clash advice names a slot": "update_calendar_event(event_id=\"evt-05\"" in (
             validate_action(upd("evt-04", "16:00", "17:00"), store) or ""),
+        **scope_checks(),
+    }
+
+
+def scope_checks() -> dict[str, bool]:
+    """s0-style morning window (evt-01, evt-02): the afternoon QBR mail must be left alone."""
+    from prep_agent.runner import _repetitive, review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s0")
+    store = Store.load(ROOT / "runs" / "_test_scope", sc["now"])
+    store.scope = review_targets(sc, store)
+    record = next(t for t in build_tools(store, ROOT / "runs" / "_test_workspace")["decide"] if t.name == "record_decision")
+    create = {"name": "create_calendar_event", "args": {"title": "QBR 회의 (정유나 팀장 요청)", "start": "2026-12-16T16:30:00+09:00",
+                                                        "end": "2026-12-16T17:00:00+09:00", "attendees": ["yuna.jung@greenmart.example"]}}
+    bad = (ROOT / "tests" / "fixtures" / "thin_briefing.md").read_text(encoding="utf-8")
+    return {
+        "scope: out-of-window mail decision refused": record.invoke(
+            {"target_id": "mail-102", "decision": "ACT", "reason": "r", "evidence": ["mail-102"]}).startswith("기록 안 됨"),
+        "scope: in-window event decision accepted": record.invoke(
+            {"target_id": "evt-01", "decision": "SKIP", "reason": "r", "evidence": []}).startswith("기록됨"),
+        "scope: reply to out-of-window mail blocked": validate_action(mail(), store) is not None,
+        "scope: duplicate of existing meeting blocked": "중복" in (validate_action(create, store) or ""),
+        "scope: out-of-window event move blocked": validate_action(
+            {"name": "update_calendar_event", "args": {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
+                                                       "new_end": "2026-12-16T17:00:00+09:00"}}, store) is not None,
+        "brief: repeated filler detected": _repetitive(bad),
     }
 
 
