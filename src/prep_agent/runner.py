@@ -17,7 +17,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
-from .store import ROOT, Store, parse_dt, prepare_workspace
+from .store import ROOT, Store, event_keywords, parse_dt, prepare_workspace
 
 # approver(action_request, store) -> decision dict {"type": "approve"|"edit"|"reject", ...}
 Approver = Callable[[dict[str, Any], Store], dict[str, Any]]
@@ -199,23 +199,27 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             decided[a["target_id"]] = a["decision"]
     tools_used = {a["name"] for a in audit if a["kind"] == "tool"}
     gaps = []
+
+    def lab(ids) -> str:
+        return ", ".join(store.label(i) for i in ids)
+
     if sc["trigger"]["type"] == "schedule" and not tools_used & EMAIL_TOOLS:
         gaps.append("메일을 하나도 확인하지 않았다. list_recent_emails 로 최근 메일을 읽고, 일정과 관련된 요청·변경·취소 신호가 있는지 "
                     "확인한 뒤 판단이 바뀌면 record_decision 을 다시 호출하라.")
     targets = review_targets(sc, store)
     missing = [t for t in targets if t not in decided]
     if missing:
-        gaps.append(f"판단(record_decision)이 없는 대상: {', '.join(missing)}. 각각 근거를 확인하고 판단을 기록하라.")
+        gaps.append(f"판단(record_decision)이 없는 대상: {lab(missing)}. 각각 근거를 확인하고 판단을 기록하라.")
     if sc["trigger"]["type"] == "schedule":
         stray = [t for t in decided if t not in targets]
         if stray:
-            gaps.append(f"이번 검토 대상은 일정 {', '.join(targets)} 뿐이다. {', '.join(stray)} 는 검토 대상이 아니므로 그 판단은 "
+            gaps.append(f"이번 검토 대상은 일정 {lab(targets)} 뿐이다. {lab(stray)} 는 검토 대상이 아니므로 그 판단은 "
                         "집계되지 않는다. 그 메일이 검토 대상 일정 중 하나에 직접 관한 것일 때만 그 일정의 판단에 반영하고"
                         "(메일 id 는 evidence 로), 검토 구간 밖 일정에 관한 것이면 아무것도 하지 마라.")
     acted_on = {p["args"].get("event_id") for p in proposed if p["name"] == "update_calendar_event"}
     inconsistent = [t for t in acted_on if t in decided and decided[t] != "ACT"]
     if inconsistent:
-        gaps.append(f"{', '.join(inconsistent)} 에 외부 행동을 제안했는데 판단이 ACT 가 아니다. 판단을 ACT 로 다시 기록하라.")
+        gaps.append(f"{lab(inconsistent)} 에 외부 행동을 제안했는데 판단이 ACT 가 아니다. 판단을 ACT 로 다시 기록하라.")
     for a in audit:
         if a["kind"] == "action_executed" and a["name"] == "update_calendar_event":
             ev = store.get_event(a["args"]["event_id"])
@@ -228,12 +232,20 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                             "덜 중요한 쪽을 find_free_slots 로 확인해 옮기는 update_calendar_event 를 제안하고 그 일정의 판단을 ACT 로 기록하거나, "
                             "그대로 두는 이유를 판단 이유에 남겨라.")
     event_ids = {e["id"] for e in store.calendar}
-    no_brief = []
+    no_brief, off_topic = [], []
     for target, decision in decided.items():
         if decision in ("PREP", "ACT") and target in event_ids:
             files = [p for p in (workspace / "outputs").rglob(f"{target}_briefing.md") if p.stat().st_mtime >= t0 - 1]
             if not files:
                 no_brief.append(target)
+                continue
+            words = event_keywords(store.get_event(target), store.own_email)
+            text = files[0].read_text(encoding="utf-8")
+            if words and not any(w in text for w in words):
+                off_topic.append(target)
+    if off_topic:
+        gaps.append(f"브리핑이 해당 회의의 제목·참석자·회사를 전혀 언급하지 않는다(다른 회의 내용일 수 있음): {lab(off_topic)}. "
+                    "그 회의의 참석자·관련 메일·회의록을 다시 읽고 브리핑을 새로 써라.")
     if no_brief:
         gaps.append(f"PREP/ACT 로 판단했지만 브리핑 파일이 실제로 없는 회의: {', '.join(no_brief)}. "
                     "write_file 로 /outputs/<회의 날짜>/<id>_briefing.md 를 작성하라(관련 메일·회의록·문서를 읽고 구체적 내용과 출처를 넣는다).")

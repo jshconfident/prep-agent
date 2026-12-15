@@ -64,7 +64,7 @@ def res_audit(res) -> list[dict]:
 
 def validation_unit_checks() -> dict[str, bool]:
     from prep_agent.runner import validate_action
-    from prep_agent.store import Store
+    from prep_agent.store import Store, mail_matches_event
 
     store = Store.load(ROOT / "runs" / "_test_validate", "2026-12-16T08:00:00+09:00")
     upd = lambda eid, s, e: {"name": "update_calendar_event",  # noqa: E731
@@ -88,6 +88,10 @@ def validation_unit_checks() -> dict[str, bool]:
         "validate: wrong confirmed time rejected": validate_action(
             mail(body="15:30으로 변경하였습니다."), store, [upd("evt-04", "16:00", "17:00")]) is not None,
         "validate: proper reply accepted": validate_action(mail(), store) is None,
+        "match: QBR mail is not about investor meeting": not mail_matches_event(
+            store.get_email("mail-102"), store.get_event("evt-02"), store.own_email),
+        "match: QBR mail is about QBR": mail_matches_event(
+            store.get_email("mail-102"), store.get_event("evt-04"), store.own_email),
         "validate: clash advice names a slot": "update_calendar_event(event_id=\"evt-05\"" in (
             validate_action(upd("evt-04", "16:00", "17:00"), store) or ""),
     }

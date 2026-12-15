@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -107,6 +108,18 @@ class Store:
         return slots
 
     # ----------------------------------------------------------------- inbox
+    @property
+    def own_email(self) -> str | None:
+        return next((m["from"]["email"] for m in self.sent if "@" in m["from"]["email"]), None)
+
+    def label(self, item_id: str) -> str:
+        """'evt-02(한빛벤처스 시리즈A 후속 미팅)' — ids alone are easy for a small model to mix up."""
+        ev = self.get_event(item_id)
+        if ev:
+            return f"{item_id}({ev['title']})"
+        m = self.get_email(item_id)
+        return f"{item_id}({m['subject']})" if m else item_id
+
     def get_email(self, email_id: str) -> dict[str, Any] | None:
         return next((m for m in self.inbox + self.sent if m["id"] == email_id), None)
 
@@ -192,6 +205,36 @@ class Store:
         item = {"op": "create", "event": ev}
         self._append_json("calendar_changes.json", item)
         return item
+
+
+GENERIC_WORDS = {"미팅", "회의", "리뷰", "후속", "분기", "비즈니스", "인터뷰", "개발자", "제품팀", "데일리", "점심", "the", "and"}
+
+
+def event_keywords(ev: dict[str, Any], own_email: str | None) -> set[str]:
+    """Words that should show up in anything about this event: title words, other attendees' names and orgs."""
+    words = {w for w in re.split(r"[\s\-()/·,]+", ev.get("title", "")) if len(w) >= 2 and w.lower() not in GENERIC_WORDS}
+    for a in ev.get("attendees", []):
+        if own_email and a.get("email", "").lower() == own_email.lower():
+            continue
+        for v in (a.get("name"), a.get("org")):
+            if v and len(v) >= 2 and v not in ("루프랩",):
+                words.add(v)
+    return words
+
+
+def mail_matches_event(mail: dict[str, Any], ev: dict[str, Any], own_email: str | None) -> bool:
+    """Is this mail plausibly about this event? (shared participant, shared outside company, or names the event)"""
+    own = (own_email or "").lower()
+    own_domain = own.split("@")[-1] if own else ""
+    people = {mail["from"]["email"].lower(), *(a.lower() for a in mail.get("to", []) + mail.get("cc", []))} - {own}
+    attendees = {a["email"].lower() for a in ev.get("attendees", []) if a.get("email")} - {own}
+    if people & attendees:
+        return True
+    outside = lambda xs: {x.split("@")[-1] for x in xs if x.split("@")[-1] != own_domain}  # noqa: E731
+    if outside(people) & outside(attendees):
+        return True
+    text = mail.get("subject", "") + " " + mail.get("body", "")
+    return any(w in text for w in event_keywords(ev, own_email))
 
 
 def prepare_workspace(workspace: Path, data_dir: Path | None = None, fresh: bool = False) -> Path:

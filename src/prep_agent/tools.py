@@ -17,7 +17,7 @@ from typing import Literal
 
 from langchain_core.tools import tool
 
-from .store import Store, parse_dt
+from .store import Store, mail_matches_event, parse_dt
 
 ACTION_TOOLS = ("send_email", "update_calendar_event", "create_calendar_event")
 
@@ -127,6 +127,7 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
 
     # ----------------------------------------------------------- DECIDE
     empty_evidence_asked: dict[str, bool] = {}
+    mismatch_asked: dict[str, bool] = {}
 
     @tool
     def record_decision(
@@ -157,6 +158,19 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
             else:
                 empty_evidence_asked[target_id] = True
                 problem = (f"{target_id} 를 {decision} 로 판단한 근거(메일 id, 문서·회의록 경로)를 evidence 에 넣어 다시 호출하라.")
+        ev = store.get_event(target_id)
+        if not problem and ev is not None:
+            # a mail cited as evidence must plausibly be about this event (ask once, then accept)
+            for e in evidence:
+                m = store.get_email(str(e))
+                key = f"{target_id}|{e}"
+                if m and not mail_matches_event(m, ev, store.own_email) and not mismatch_asked.get(key):
+                    mismatch_asked[key] = True
+                    who = ", ".join(a.get("name") or a["email"] for a in ev.get("attendees", []))
+                    problem = (f"근거 {e}(발신 {m['from']['name']} <{m['from']['email']}>, 제목 '{m['subject']}')는 "
+                               f"{target_id}({ev['title']}, 참석자 {who})와 참석자·회사가 겹치지 않고 회의 이름도 언급하지 않는다. "
+                               "다른 일정에 관한 메일일 가능성이 높다. 이 일정 자체의 근거로 다시 판단하라.")
+                    break
         if problem:
             store.audit("decision_rejected", target_id=target_id, decision=decision, problem=problem)
             return "기록 안 됨: " + problem
