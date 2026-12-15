@@ -44,13 +44,40 @@ SCRIPT_S10 = [
                          "evidence": ["mail-102"]}),
     ("send_email", {"to": ["yuna.jung@greenmart.example"], "subject": "Re: QBR 시간", "body": "16시로 변경하겠습니다.",
                     "cc": ["dongwook.han@looplab.example"], "in_reply_to": "mail-102"}),
-    ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
-                               "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
+    # invalid (0 minutes) -> bounced by pre-approval validation, never shown to the user
+    ("update_calendar_event", {"event_id": "evt-05", "new_start": "2026-12-16T17:00:00+09:00",
+                               "new_end": "2026-12-16T17:00:00+09:00", "note": "잘못된 제안"}),
+    # move the clashing event out first, then the requested one
     ("update_calendar_event", {"event_id": "evt-05", "new_start": "2026-12-16T17:00:00+09:00",
                                "new_end": "2026-12-16T17:30:00+09:00", "note": "QBR과 겹침"}),
+    ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
+                               "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
     ("remember_preference", {"preference": "고객사 메일은 영업 담당 한동욱이 보낸다. 나는 직접 보내지 않는다."}),
     ("write_file", {"file_path": "/outputs/2026-12-16/mail-102_briefing.md", "content": "# 그린마트 QBR\n## 꼭 챙길 3가지\n1. RCA"}),
 ]
+
+
+def res_audit(res) -> list[dict]:
+    p = res.run_dir / "audit.jsonl"
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def validation_unit_checks() -> dict[str, bool]:
+    from prep_agent.runner import validate_action
+    from prep_agent.store import Store
+
+    store = Store.load(ROOT / "runs" / "_test_validate", "2026-12-16T08:00:00+09:00")
+    upd = lambda eid, s, e: {"name": "update_calendar_event",  # noqa: E731
+                             "args": {"event_id": eid, "new_start": f"2026-12-16T{s}:00+09:00",
+                                      "new_end": f"2026-12-16T{e}:00+09:00"}}
+    return {
+        "validate: zero-length rejected": validate_action(upd("evt-06", "17:30", "17:30"), store) is not None,
+        "validate: length change rejected": validate_action(upd("evt-05", "17:00", "18:00"), store) is not None,
+        "validate: clash rejected": validate_action(upd("evt-04", "16:00", "17:00"), store) is not None,
+        "validate: free slot accepted": validate_action(upd("evt-05", "17:00", "17:30"), store) is None,
+        "validate: empty recipients rejected": validate_action(
+            {"name": "send_email", "args": {"to": [], "subject": "s", "body": "b"}}, store) is not None,
+    }
 
 
 def main() -> int:
@@ -72,6 +99,9 @@ def main() -> int:
         "trace written": (res.run_dir / "trace.md").exists(),
         "briefing copied to run": (res.run_dir / "outputs" / "2026-12-16" / "mail-102_briefing.md").exists(),
         "profile updated": "한동욱" in (ws / "memory" / "AGENTS.md").read_text(encoding="utf-8"),
+        "invalid proposal bounced before approval": any(
+            a["kind"] == "validation_reject" for a in res_audit(res)),
+        **validation_unit_checks(),
     }
     for k, v in checks.items():
         print(("PASS " if v else "FAIL ") + k)

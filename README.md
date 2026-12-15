@@ -20,7 +20,7 @@
 필요한 것: [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com/download). GPU(NVIDIA VRAM 8GB+)를 권장합니다. CPU만으로도 돌지만 매우 느립니다.
 
 ```bash
-git clone <this repo> && cd <repo>
+git clone https://github.com/jshconfident/prep-agent.git && cd prep-agent
 ollama pull qwen3:8b          # 로컬 모델 (약 5GB)
 uv sync                       # 의존성 설치
 
@@ -35,9 +35,10 @@ Google Colab에서 실행하려면 [`notebooks/colab_eval.ipynb`](notebooks/cola
 ### 설정 (선택, `.env`)
 | 변수 | 기본값 | 설명 |
 |---|---|---|
-| `PREP_MODEL` | `ollama:qwen3:8b` | `init_chat_model` 형식. 예: `ollama:qwen3:14b`, `anthropic:claude-sonnet-5-5` |
+| `PREP_MODEL` | `ollama:qwen3:8b` | `init_chat_model` 형식. 예: `ollama:qwen3:14b` (VRAM 16GB+) |
 | `PREP_NUM_CTX` | `32768` | Ollama 컨텍스트 길이. VRAM 8GB면 `16384` 권장 |
-| `PREP_REASONING` | `false` | qwen3 thinking 모드 |
+| `PREP_REASONING` | `false` | qwen3 thinking 모드. 8B에서는 실험상 오히려 도구 호출을 건너뛰어 꺼 두는 것을 권장 |
+| `PREP_SELF_CHECKS` | `3` | 자기 점검 최대 회차 (아래 "안전장치" 참고). `0`이면 끔 |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | — | 설정하면 LangSmith에도 trace 전송 (선택) |
 
 ---
@@ -69,14 +70,24 @@ flowchart LR
 | 서브에이전트 | `context-researcher`: 외부 미팅의 메일·회의록·문서 조사 후 출처 달린 요약만 반환 |
 | Human-in-the-loop (`interrupt_on`) | 메일 발송·일정 변경·일정 생성은 approve/edit/reject 후에만 실행 |
 
+### 안전장치 (러너, `runner.py`)
+로컬 8B 모델은 일을 덜 끝내고 "다 했다"고 요약하거나, 이상한 인자로 행동을 제안하는 경우가 있습니다. 그래서 러너가 모델 밖에서 두 가지를 점검합니다. 둘 다 **정답 라벨을 보지 않고** 실행 기록과 캘린더 상태만 봅니다.
+
+| 장치 | 무엇을 보나 | 걸리면 |
+|---|---|---|
+| **승인 전 자동 검증** (`validate_action`) | 종료 ≤ 시작, 원래 회의 길이 변경, 다른 일정과 겹침, 수신자 없음 | 사용자에게 보여주지 않고 이유와 함께 에이전트에 반려 → 수정 제안 |
+| **자기 점검** (`completion_gaps`, 최대 3회) | 판단이 빠진 일정, PREP/ACT인데 브리핑 파일 없음, ACT인데 행동 제안 없음, 메일을 하나도 안 읽음, 일정 id가 아닌 대상에 판단, 바뀐 일정의 겹침 | 같은 대화에 "[자기 점검] 아직 안 된 일" 메시지를 넣어 마저 처리하게 함 |
+
+또 `record_decision`은 근거(evidence)가 비어 있으면 기록하지 않습니다. 모든 점검 결과는 `trace.md`에 남습니다.
+
 ### 코드
 ```
 src/prep_agent/
   agent.py     Deep Agent 조립 (모델, 도구, 서브에이전트, 메모리, interrupt_on)
-  tools.py     읽기 10종 · 판단 1종 · 외부 행동 3종(승인 필요) · 선호 학습 1종
+  tools.py     읽기 11종 · 판단 1종 · 외부 행동 3종(승인 필요) · 선호 학습 1종 (총 16종)
   prompts.py   판단 원칙과 브리핑 형식
   store.py     mock 캘린더/메일/문서 + outbox + 감사 로그
-  runner.py    이벤트 1건 실행, 승인 interrupt 처리, 실행 기록 저장
+  runner.py    이벤트 1건 실행, 승인 interrupt 처리, 승인 전 자동 검증, 자기 점검, 실행 기록 저장
   trace.py     실행 기록(trace.md) 생성
   evaluate.py  라벨링된 시나리오로 판단 정확도 측정
   cli.py       prep run / eval / reset
@@ -126,7 +137,7 @@ scenarios/     평가 시나리오 11개 (정답 라벨 포함)
 
 ## 기존 자산과 새로 구현한 범위
 - **기존 자산(오픈소스)**: LangChain, LangGraph, Deep Agents(계획·파일시스템·서브에이전트·HITL 미들웨어), Ollama, Qwen3 모델
-- **새로 구현**: 도구 15종, 판단 프롬프트, mock 데이터와 이벤트 재생기, 승인 루프 CLI, 선호 학습, 실행 기록 생성기, 평가 시나리오 11개와 평가기, Windows 경로 호환 백엔드
+- **새로 구현**: 도구 16종, 판단 프롬프트, mock 데이터와 이벤트 재생기, 승인 루프 CLI, 승인 전 자동 검증, 자기 점검 루프, 선호 학습, 실행 기록 생성기, 평가 시나리오 11개와 평가기, Windows 경로 호환 백엔드
 
 ## 알려진 한계
 - 실제 Gmail/Google Calendar 대신 로컬 mock 데이터로 이벤트를 재생합니다 (대회 규정상 로컬 이벤트 재생 인정). 실연동은 `store.py`의 같은 인터페이스로 교체하면 됩니다.

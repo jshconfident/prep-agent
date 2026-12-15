@@ -38,7 +38,14 @@ def interactive_approver(action: dict, store: Store) -> dict:
         reason = Prompt.ask("거절 이유(선호로 학습됩니다, 비워도 됨)", default="")
         return {"type": "reject", "message": reason or "사용자가 거절함"}
     console.print("수정할 필드를 JSON으로 입력하세요 (예: {\"subject\": \"새 제목\"})")
-    patch = json.loads(Prompt.ask("patch", default="{}"))
+    while True:
+        try:
+            patch = json.loads(Prompt.ask("patch", default="{}"))
+            if isinstance(patch, dict):
+                break
+            console.print("[red]JSON 객체({...})여야 합니다.[/]")
+        except json.JSONDecodeError as e:
+            console.print(f"[red]JSON 형식 오류: {e.msg}. 다시 입력하세요.[/]")
     return {"type": "edit", "edited_action": {"name": action["name"], "args": {**args, **patch}}}
 
 

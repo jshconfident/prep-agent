@@ -136,7 +136,11 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
         - PREP: 사용자가 들고 들어갈 브리핑/질문 준비가 필요함
         - ACT: 일정 변경·회신 등 외부 행동이 필요함 (브리핑을 함께 준비해도 됨)
         - SKIP: 개입하지 않음 (반복 일정, 개인 일정, 정보성 메일 등)
-        evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등."""
+        evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등. 비우면 기록되지 않는다(SKIP 도 근거 필요)."""
+        evidence = [e for e in (evidence or []) if str(e).strip()]
+        if not evidence:
+            return (f"기록 안 됨: {target_id} 의 evidence 가 비어 있다. 판단 근거(메일 id, 문서·회의록 경로, "
+                    "또는 일정 자체가 근거면 일정 id)를 넣어 다시 호출하라.")
         store.audit("decision", target_id=target_id, decision=decision, reason=reason, evidence=evidence)
         return f"기록됨: {target_id} → {decision}"
 
@@ -151,6 +155,11 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
     @tool
     def update_calendar_event(event_id: str, new_start: str, new_end: str, note: str = "") -> str:
         """[외부 행동 · 승인 필요] 기존 일정의 시간을 변경한다(ISO8601, +09:00). 사용자가 승인해야 실행된다."""
+        try:
+            if parse_dt(new_end) <= parse_dt(new_start):
+                return f"변경 안 됨: 종료({new_end})가 시작({new_start})보다 늦어야 한다."
+        except ValueError:
+            return "변경 안 됨: 시각은 ISO8601(+09:00) 형식이어야 한다."
         try:
             item = store.update_event(event_id, new_start, new_end, note)
         except KeyError:

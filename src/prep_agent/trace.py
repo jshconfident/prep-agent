@@ -65,6 +65,14 @@ def write_trace(run_dir: Path) -> Path:
             L.append(f"| {n} | {name} | `{_short(c['args'], 90)}` | {_short(r.get('text', ''), 90)} |")
     L += ["", "🔒 = 외부 행동(사용자 승인 필요)", ""]
 
+    checks = [a for a in audit if a["kind"] == "self_check"]
+    if checks:
+        L += ["### 자기 점검 (러너가 실행 기록의 빈칸을 찾아 다시 지시)", ""]
+        for c in checks:
+            L.append(f"- {c['round']}회차:")
+            L += [f"  - {g}" for g in c["gaps"]]
+        L.append("")
+
     # decisions
     decisions = [a for a in audit if a["kind"] == "decision"]
     L += ["## 4. 판단과 근거 (record_decision)", "", "| 대상 | 판단 | 이유 | 근거 |", "|---|---|---|---|"]
@@ -78,6 +86,11 @@ def write_trace(run_dir: Path) -> Path:
     approvals = [a for a in audit if a["kind"] == "approval"]
     executed = [a for a in audit if a["kind"] == "action_executed"]
     L += ["## 5. 승인 요청과 결과", ""]
+    bounced = [a for a in audit if a["kind"] == "validation_reject"]
+    if bounced:
+        L += ["사전 자동 검증에서 걸러져 사용자에게 보이지 않은 제안:", ""]
+        L += [f"- {b['tool']} `{_short(b['args'], 140)}` — {b['problem']}" for b in bounced]
+        L.append("")
     if not approvals:
         L += ["- 외부 행동 제안 없음 (개입하지 않음)", ""]
     for a in approvals:

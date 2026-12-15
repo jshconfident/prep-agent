@@ -15,7 +15,7 @@ PREP에는 바로 들고 들어갈 브리핑 문서를, ACT에는 회신 초안�
 | 통제·추적 | 10 | HITL interrupt(approve/edit/reject), 로컬 감사 로그(JSONL), LangSmith trace |
 
 ## 아키텍처
-- 모델: Gemini (`google_genai:gemini-3.5-flash`, 환경변수로 교체 가능)
+- 모델: 로컬 Ollama `qwen3:8b` (외부 LLM API 미사용, `PREP_MODEL`로 교체 가능)
 - `create_deep_agent`
   - 계획: `write_todos` (내장)
   - 파일: `FilesystemBackend(root_dir=workspace/, virtual_mode=True)` → 브리핑을 `/outputs/...`에 저장, `/memory/AGENTS.md` 로드
