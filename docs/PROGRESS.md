@@ -6,6 +6,31 @@
 
 ---
 
+## 2026-12-15 18:20 — Claude (RTX 4060 Ti PC)
+
+### 환경
+- PC: RTX 4060 Ti **8GB** → `.env`에 `PREP_NUM_CTX=16384` (`.env`는 커밋 안 됨). git/Ollama winget 설치, `gh auth setup-git` 완료.
+- s1 1회 3~6분.
+
+### 실제 모델로 해 보고 알게 된 것
+- qwen3:8b 단독: 도구 8번 호출 후 종료. 메일 안 읽음 → evt-04를 PREP로 오판, evt-05 판단 누락, **브리핑 파일 0개인데 요약엔 3개 만들었다고 씀**.
+- `PREP_REASONING=true`: 더 나쁨(list_events 1번 후 요약을 지어냄). 끄는 게 기본.
+- **LangGraph 함정**: config `metadata`에 `run_id` 키가 있으면 같은 thread의 두 번째 invoke가 조용히 아무것도 안 함 → `prep_run_id`로 바꿈.
+
+### 한 일 (커밋 f5f94be)
+- 자기 점검 루프(`runner.completion_gaps`, 최대 3회): 정답이 아니라 실행 기록만 보고 빈칸을 찾아 같은 대화에 재지시. 적용 후 s1에서 메일 확인→evt-04 ACT→QBR 16시 변경·고객 회신 제안까지 나옴.
+- 검증 에이전트 피드백(orca 메시지)으로 승인 전 자동 검증(`validate_action`) 추가: 0분 일정, 길이 변경, 겹침, 수신자 없음 → 사용자에게 안 보이고 반려. `record_decision` evidence 필수.
+- README/PLAN/.env.example 정리(Gemini 흔적 제거, 도구 16종, clone URL), cli JSON 예외, profile_append 누수 방지.
+- `submission/explainer_ko.md`(10쪽 설명서 초안), `submission/demo_script.md`(3분 대본) 초안 — 수치 칸은 eval 후 채움.
+
+### 다음
+1. 전체 eval 결과로 설명서 5·7쪽, README 결과 링크 채우기
+2. `submission/traces/`에 trace 5건+ (s1, s3/s7, s8, s9, s10)
+3. `docs/reviews/response_1.md` 작성 → 검증 봇 재검증
+4. 팀명 확인 필요(설명서 `[팀명]`)
+
+---
+
 ## 2026-12-15 17:30 — Claude (노트북 → RTX 4060 Ti PC 인계)
 
 ### 대회 / 기준
