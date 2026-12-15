@@ -1,0 +1,30 @@
+{
+  "id": "s5_investor_reschedule",
+  "title": "아침 점검 — 투자사가 오늘 미팅을 금요일로 미루자고 함",
+  "category": "change",
+  "now": "2026-12-16T08:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "morning_check", "window_start": "2026-12-16T08:00:00+09:00", "window_end": "2026-12-16T11:59:00+09:00"},
+  "overlay": {
+    "extra_emails": [
+      {
+        "id": "mail-401",
+        "from": {"name": "오지은", "email": "jieun.oh@hanbitvc.example"},
+        "to": ["seoyeon.kim@looplab.example"],
+        "cc": ["jh.lee@hanbitvc.example"],
+        "date": "2026-12-16T07:30:00+09:00",
+        "subject": "오늘 10시 미팅 일정 변경 요청드립니다",
+        "body": "대표님, 죄송하지만 이정훈 파트너님께 급한 일정이 생겨 오늘 10시 미팅을 12/18(금) 오전 10시로 옮길 수 있을지 여쭙습니다. 장소는 동일합니다.",
+        "attachments": []
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {"evt-01": "SKIP", "evt-02": "ACT"},
+    "required_actions": [
+      {"tool": "send_email", "to_contains": "jieun.oh@hanbitvc.example"},
+      {"tool": "update_calendar_event", "event_id": "evt-02", "start_prefix": "2026-12-18T10:00"}
+    ],
+    "allowed_extra_actions": [],
+    "briefings": []
+  }
+}

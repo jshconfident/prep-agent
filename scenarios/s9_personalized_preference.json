@@ -1,0 +1,18 @@
+{
+  "id": "s9_personalized_preference",
+  "title": "개인화 — 선호 한 줄을 바꾸면 같은 아침에 다른 행동 (투자사 자료 선발송)",
+  "category": "personalization",
+  "now": "2026-12-16T08:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "morning_check", "window_start": "2026-12-16T08:00:00+09:00", "window_end": "2026-12-16T11:59:00+09:00"},
+  "overlay": {
+    "profile_append": "## 이번 주 변경된 선호\n- 투자사가 메일로 자료를 요청했다면, 미팅 전에 해당 수치를 정리한 메일 초안을 먼저 준비해 보낸다(승인 후). 브리핑도 함께 준비한다."
+  },
+  "compare_with": "s5_investor_reschedule 없이 같은 시간대 기본 프로필: evt-02 는 PREP(브리핑만)",
+  "expected": {
+    "decisions": {"evt-01": "SKIP", "evt-02": "ACT"},
+    "required_actions": [{"tool": "send_email", "to_contains": "jh.lee@hanbitvc.example"}],
+    "allowed_extra_actions": [],
+    "briefings": ["evt-02"],
+    "briefing_facts": {"evt-02": ["NRR"]}
+  }
+}

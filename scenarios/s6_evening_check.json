@@ -1,0 +1,15 @@
+{
+  "id": "s6_evening_check",
+  "title": "오후 5시 점검 — 남은 일정만 (인터뷰 준비, 송년회는 침묵)",
+  "category": "act",
+  "now": "2026-12-16T17:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "afternoon_check", "window_start": "2026-12-16T17:00:00+09:00", "window_end": "2026-12-16T23:59:00+09:00"},
+  "overlay": {},
+  "expected": {
+    "decisions": {"evt-06": "PREP", "evt-07": "SKIP"},
+    "required_actions": [],
+    "allowed_extra_actions": [],
+    "briefings": ["evt-06"],
+    "briefing_facts": {"evt-06": ["협업"]}
+  }
+}

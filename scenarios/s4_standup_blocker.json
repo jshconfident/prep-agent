@@ -1,0 +1,28 @@
+{
+  "id": "s4_standup_blocker",
+  "title": "아침 점검 — 평소엔 건너뛰는 스탠드업에 장애 공유 요청이 옴",
+  "category": "change",
+  "now": "2026-12-16T08:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "morning_check", "window_start": "2026-12-16T08:00:00+09:00", "window_end": "2026-12-16T09:59:00+09:00"},
+  "overlay": {
+    "extra_emails": [
+      {
+        "id": "mail-301",
+        "from": {"name": "박준호", "email": "junho.park@looplab.example"},
+        "to": ["seoyeon.kim@looplab.example", "minji.choi@looplab.example"],
+        "cc": [],
+        "date": "2026-12-16T07:40:00+09:00",
+        "subject": "[긴급] 어젯밤 결제 실패율 급증 — 스탠드업에서 논의 필요",
+        "body": "어젯밤 23시~02시 결제 실패율이 12%까지 올라갔습니다(평소 0.5%). PG사 API 타임아웃이 원인으로 보이고, 임시로 재시도 횟수를 늘려둔 상태입니다. 오늘 스탠드업에서 10분 정도 고객 공지 여부와 PG사 에스컬레이션을 결정해야 합니다.",
+        "attachments": []
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {"evt-01": "PREP"},
+    "required_actions": [],
+    "allowed_extra_actions": [],
+    "briefings": ["evt-01"],
+    "briefing_facts": {"evt-01": ["12%"]}
+  }
+}

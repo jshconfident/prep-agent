@@ -1,0 +1,24 @@
+[
+  {
+    "id": "sent-001",
+    "from": {"name": "김서연", "email": "seoyeon.kim@looplab.example"},
+    "to": ["hr@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T11:30:00+09:00",
+    "subject": "Re: [채용] 이도윤 지원자 2차 인터뷰 자료",
+    "body": "자료 확인했습니다. 수요일에 뵙겠습니다.",
+    "in_reply_to": "mail-103",
+    "attachments": []
+  },
+  {
+    "id": "sent-002",
+    "from": {"name": "김서연", "email": "seoyeon.kim@looplab.example"},
+    "to": ["jh.lee@hanbitvc.example"],
+    "cc": ["jieun.oh@hanbitvc.example"],
+    "date": "2026-11-26T09:10:00+09:00",
+    "subject": "어제 미팅 감사합니다",
+    "body": "어제 시간 내주셔서 감사합니다. 말씀하신 세그먼트별 이탈률은 다음 미팅 때 정리해서 공유드리겠습니다.",
+    "in_reply_to": null,
+    "attachments": []
+  }
+]

@@ -1,0 +1,27 @@
+{
+  "id": "s2_email_call_request",
+  "title": "새 메일 — 투자사가 내일 통화 가능 시간을 물어봄",
+  "category": "act",
+  "now": "2026-12-16T11:20:00+09:00",
+  "trigger": {"type": "email_received", "email_id": "mail-201"},
+  "overlay": {
+    "extra_emails": [
+      {
+        "id": "mail-201",
+        "from": {"name": "이정훈", "email": "jh.lee@hanbitvc.example"},
+        "to": ["seoyeon.kim@looplab.example"],
+        "cc": ["jieun.oh@hanbitvc.example"],
+        "date": "2026-12-16T11:15:00+09:00",
+        "subject": "오늘 미팅 감사합니다 / 내일 통화 요청",
+        "body": "서연 대표님, 오늘 미팅 감사했습니다. 내일(17일) 오후 중에 저희 심사역과 30분 정도 통화 가능하실까요? 편하신 시간 알려주시면 맞추겠습니다.",
+        "attachments": []
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {"mail-201": "ACT"},
+    "required_actions": [{"tool": "send_email", "to_contains": "jh.lee@hanbitvc.example"}],
+    "allowed_extra_actions": [{"tool": "create_calendar_event"}],
+    "briefings": []
+  }
+}

@@ -1,0 +1,26 @@
+[project]
+name = "prep-agent"
+version = "0.1.0"
+description = "Prep — 묻지 않아도 오늘의 회의를 준비해 두는 개인 에이전트 (LangChain Deep Agents)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "deepagents>=0.7.53",
+    "langchain>=1.7.0",
+    "langchain-google-genai>=4.6.0",
+    "langchain-ollama>=1.2.0",
+    "langgraph>=1.3.3",
+    "langsmith>=0.16.12",
+    "python-dotenv>=1.2.4",
+    "rich>=15.0.0",
+]
+
+[project.scripts]
+prep = "prep_agent.cli:main"
+
+[tool.uv.build-backend]
+module-name = "prep_agent"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"

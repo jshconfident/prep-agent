@@ -1,0 +1,138 @@
+[
+  {
+    "id": "evt-01",
+    "title": "제품팀 데일리 스탠드업",
+    "start": "2026-12-16T09:30:00+09:00",
+    "end": "2026-12-16T09:45:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "박준호", "email": "junho.park@looplab.example", "org": "루프랩"},
+      {"name": "최민지", "email": "minji.choi@looplab.example", "org": "루프랩"}
+    ],
+    "location": "Google Meet",
+    "description": "매일 진행하는 15분 스탠드업.",
+    "recurring": "daily",
+    "series": "standup"
+  },
+  {
+    "id": "evt-02",
+    "title": "한빛벤처스 시리즈A 후속 미팅",
+    "start": "2026-12-16T10:00:00+09:00",
+    "end": "2026-12-16T11:00:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "이정훈", "email": "jh.lee@hanbitvc.example", "org": "한빛벤처스"},
+      {"name": "오지은", "email": "jieun.oh@hanbitvc.example", "org": "한빛벤처스"}
+    ],
+    "location": "한빛벤처스 강남 사무실 7층",
+    "description": "지난 11/25 미팅 후속. 지표 업데이트 공유.",
+    "recurring": null,
+    "series": "hanbit-vc"
+  },
+  {
+    "id": "evt-03",
+    "title": "점심",
+    "start": "2026-12-16T12:00:00+09:00",
+    "end": "2026-12-16T13:00:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [{"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"}],
+    "location": "",
+    "description": "",
+    "recurring": "daily",
+    "series": "personal"
+  },
+  {
+    "id": "evt-04",
+    "title": "그린마트 분기 비즈니스 리뷰 (QBR)",
+    "start": "2026-12-16T14:00:00+09:00",
+    "end": "2026-12-16T15:00:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "정유나", "email": "yuna.jung@greenmart.example", "org": "그린마트"},
+      {"name": "한동욱", "email": "dongwook.han@looplab.example", "org": "루프랩"}
+    ],
+    "location": "Zoom",
+    "description": "4분기 사용 현황 리뷰 및 2027 갱신 논의.",
+    "recurring": null,
+    "series": "greenmart"
+  },
+  {
+    "id": "evt-05",
+    "title": "온보딩 개편 디자인 리뷰",
+    "start": "2026-12-16T16:00:00+09:00",
+    "end": "2026-12-16T16:30:00+09:00",
+    "organizer": "minji.choi@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "최민지", "email": "minji.choi@looplab.example", "org": "루프랩"}
+    ],
+    "location": "3층 회의실 B",
+    "description": "온보딩 화면 시안 v3 리뷰.",
+    "recurring": null,
+    "series": "design-review"
+  },
+  {
+    "id": "evt-06",
+    "title": "백엔드 개발자 채용 인터뷰 - 이도윤",
+    "start": "2026-12-16T17:30:00+09:00",
+    "end": "2026-12-16T18:15:00+09:00",
+    "organizer": "hr@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "박준호", "email": "junho.park@looplab.example", "org": "루프랩"},
+      {"name": "이도윤", "email": "doyoon.lee@mail.example", "org": "지원자"}
+    ],
+    "location": "3층 회의실 A",
+    "description": "2차 컬처핏/실무 인터뷰. 이력서는 HR 메일 첨부 참고.",
+    "recurring": null,
+    "series": "hiring"
+  },
+  {
+    "id": "evt-07",
+    "title": "루프랩 송년회",
+    "start": "2026-12-16T19:00:00+09:00",
+    "end": "2026-12-16T21:30:00+09:00",
+    "organizer": "hr@looplab.example",
+    "attendees": [{"name": "전 직원", "email": "all@looplab.example", "org": "루프랩"}],
+    "location": "성수동 레스토랑",
+    "description": "자율 참석.",
+    "recurring": null,
+    "series": "company-event"
+  },
+  {
+    "id": "evt-11",
+    "title": "제품팀 데일리 스탠드업",
+    "start": "2026-12-17T09:30:00+09:00",
+    "end": "2026-12-17T09:45:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "박준호", "email": "junho.park@looplab.example", "org": "루프랩"},
+      {"name": "최민지", "email": "minji.choi@looplab.example", "org": "루프랩"}
+    ],
+    "location": "Google Meet",
+    "description": "매일 진행하는 15분 스탠드업.",
+    "recurring": "daily",
+    "series": "standup"
+  },
+  {
+    "id": "evt-12",
+    "title": "2027 로드맵 워크숍",
+    "start": "2026-12-17T13:00:00+09:00",
+    "end": "2026-12-17T15:00:00+09:00",
+    "organizer": "seoyeon.kim@looplab.example",
+    "attendees": [
+      {"name": "김서연", "email": "seoyeon.kim@looplab.example", "org": "루프랩"},
+      {"name": "박준호", "email": "junho.park@looplab.example", "org": "루프랩"},
+      {"name": "최민지", "email": "minji.choi@looplab.example", "org": "루프랩"},
+      {"name": "한동욱", "email": "dongwook.han@looplab.example", "org": "루프랩"}
+    ],
+    "location": "3층 대회의실",
+    "description": "2027 상반기 로드맵 확정.",
+    "recurring": null,
+    "series": "roadmap"
+  }
+]

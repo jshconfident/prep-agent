@@ -1,0 +1,15 @@
+{
+  "id": "s0_baseline_morning",
+  "title": "개인화 비교 기준 — 기본 프로필, 오전 점검 (투자사 미팅은 브리핑만)",
+  "category": "personalization",
+  "now": "2026-12-16T08:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "morning_check", "window_start": "2026-12-16T08:00:00+09:00", "window_end": "2026-12-16T11:59:00+09:00"},
+  "overlay": {},
+  "expected": {
+    "decisions": {"evt-01": "SKIP", "evt-02": "PREP"},
+    "required_actions": [],
+    "allowed_extra_actions": [],
+    "briefings": ["evt-02"],
+    "briefing_facts": {"evt-02": ["NRR", "3.8%"]}
+  }
+}

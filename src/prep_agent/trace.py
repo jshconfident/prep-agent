@@ -1,0 +1,101 @@
+"""Turn a run directory into a human-readable execution record (trace.md).
+
+The record answers the competition's tracing requirement without any external
+service: input event -> plan -> every tool call (with args and result excerpt)
+-> judgement + evidence -> approval decisions -> executed actions / reasons for
+holding back -> final summary.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+ACTION_TOOLS = {"send_email", "update_calendar_event", "create_calendar_event"}
+
+
+def _load_jsonl(p: Path) -> list[dict[str, Any]]:
+    if not p.exists():
+        return []
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def _short(v: Any, n: int = 160) -> str:
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    s = s.replace("\n", " ")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def write_trace(run_dir: Path) -> Path:
+    audit = _load_jsonl(run_dir / "audit.jsonl")
+    msgs_p = run_dir / "messages.json"
+    msgs = json.loads(msgs_p.read_text(encoding="utf-8")) if msgs_p.exists() else []
+    start = next((a for a in audit if a["kind"] == "run_start"), {})
+    end = next((a for a in audit if a["kind"] == "run_end"), {})
+
+    L = [f"# 실행 기록 — {start.get('scenario', run_dir.name)}", ""]
+    L += [f"- run_id: `{start.get('run_id', run_dir.name)}`",
+          f"- 기준 시각: {start.get('now', '')}",
+          f"- 모델: {start.get('model', '')}",
+          f"- 소요: {end.get('seconds', '?')}초", ""]
+
+    L += ["## 1. 입력 이벤트", "", "```json", json.dumps(start.get("trigger", {}), ensure_ascii=False, indent=2), "```", ""]
+    human = next((m for m in msgs if m["type"] == "human"), None)
+    if human:
+        L += [f"> {human['text']}", ""]
+
+    # plan
+    todos = [c for m in msgs for c in m.get("tool_calls", []) if c["name"] == "write_todos"]
+    if todos:
+        L += ["## 2. 계획 (write_todos, 마지막 상태)", ""]
+        for t in todos[-1]["args"].get("todos", []):
+            L.append(f"- [{'x' if t.get('status') == 'completed' else ' '}] {t.get('content', '')}")
+        L.append("")
+
+    # tool calls
+    results = {m.get("tool_call_id"): m for m in msgs if m["type"] == "tool"}
+    L += ["## 3. 도구 호출 순서", "", "| # | 도구 | 인자 | 결과(요약) |", "|---|---|---|---|"]
+    n = 0
+    for m in msgs:
+        for c in m.get("tool_calls", []):
+            n += 1
+            r = results.get(c.get("id"), {})
+            name = c["name"] + (" 🔒" if c["name"] in ACTION_TOOLS else "")
+            L.append(f"| {n} | {name} | `{_short(c['args'], 90)}` | {_short(r.get('text', ''), 90)} |")
+    L += ["", "🔒 = 외부 행동(사용자 승인 필요)", ""]
+
+    # decisions
+    decisions = [a for a in audit if a["kind"] == "decision"]
+    L += ["## 4. 판단과 근거 (record_decision)", "", "| 대상 | 판단 | 이유 | 근거 |", "|---|---|---|---|"]
+    for d in decisions:
+        L.append(f"| {d['target_id']} | **{d['decision']}** | {_short(d['reason'], 120)} | {', '.join(d.get('evidence', []))} |")
+    if not decisions:
+        L.append("| — | — | 판단 기록 없음 | |")
+    L.append("")
+
+    # approvals and executions
+    approvals = [a for a in audit if a["kind"] == "approval"]
+    executed = [a for a in audit if a["kind"] == "action_executed"]
+    L += ["## 5. 승인 요청과 결과", ""]
+    if not approvals:
+        L += ["- 외부 행동 제안 없음 (개입하지 않음)", ""]
+    for a in approvals:
+        d = a["decision"]
+        extra = f" — 사유: {d.get('message')}" if d.get("message") else ""
+        L.append(f"- **{a['tool']}** → `{d['type']}`{extra}")
+        L.append(f"  - 제안 내용: `{_short(a['args'], 220)}`")
+    L.append("")
+    L += ["## 6. 실제 실행된 행동", ""]
+    L += [f"- {e['name']}: `{_short(e['args'], 220)}`" for e in executed] or ["- 없음"]
+    prefs = [a for a in audit if a["kind"] == "preference_saved"]
+    if prefs:
+        L += ["", "## 7. 학습된 선호 (메모리 저장)", ""] + [f"- {p['preference']}" for p in prefs]
+    outputs = end.get("outputs", [])
+    L += ["", "## 8. 생성된 결과물", ""] + ([f"- `{o}`" for o in outputs] or ["- 없음"])
+    final_p = run_dir / "final.md"
+    if final_p.exists():
+        L += ["", "## 9. 에이전트 최종 요약", "", final_p.read_text(encoding="utf-8")]
+    out = run_dir / "trace.md"
+    out.write_text("\n".join(L) + "\n", encoding="utf-8")
+    return out

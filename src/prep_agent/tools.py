@@ -1,0 +1,192 @@
+"""Tools exposed to the Deep Agent.
+
+Groups
+- READ: calendar / email / docs / past notes (no side effects)
+- DECIDE: record_decision (structured judgement, used by evaluation)
+- ACT (human approval required via interrupt_on): send_email, update_calendar_event, create_calendar_event
+- PERSONALIZE: remember_preference (appends to /memory/AGENTS.md)
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+from langchain_core.tools import tool
+
+from .store import Store, parse_dt
+
+ACTION_TOOLS = ("send_email", "update_calendar_event", "create_calendar_event")
+
+
+def _j(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _event_brief(e: dict) -> dict:
+    return {
+        "id": e["id"], "title": e["title"], "start": e["start"], "end": e["end"],
+        "attendees": [f'{a["name"]} <{a["email"]}> ({a["org"]})' for a in e["attendees"]],
+        "recurring": e.get("recurring"), "series": e.get("series"), "location": e.get("location"),
+        "description": e.get("description", ""),
+    }
+
+
+def _email_brief(m: dict, full: bool = False) -> dict:
+    d = {
+        "id": m["id"], "from": f'{m["from"]["name"]} <{m["from"]["email"]}>', "date": m["date"],
+        "subject": m["subject"], "attachments": m.get("attachments", []),
+    }
+    d["body" if full else "snippet"] = m["body"] if full else m["body"][:120]
+    if full:
+        d["to"], d["cc"] = m.get("to", []), m.get("cc", [])
+    return d
+
+
+def build_tools(store: Store, workspace: Path) -> dict[str, list]:
+    # ------------------------------------------------------------- READ
+    @tool
+    def get_current_time() -> str:
+        """현재 시각(사용자 시간대 KST)을 반환한다. 일정 판단 전에 반드시 기준 시각으로 사용한다."""
+        return store.now.isoformat()
+
+    @tool
+    def list_events(start: str, end: str) -> str:
+        """[읽기] start~end(ISO8601, +09:00) 사이의 캘린더 일정 목록을 반환한다."""
+        evs = store.events_between(parse_dt(start), parse_dt(end))
+        store.audit("tool", name="list_events", args={"start": start, "end": end}, count=len(evs))
+        return _j([_event_brief(e) for e in evs])
+
+    @tool
+    def get_event(event_id: str) -> str:
+        """[읽기] 일정 하나의 상세 정보를 반환한다."""
+        e = store.get_event(event_id)
+        store.audit("tool", name="get_event", args={"event_id": event_id})
+        return _j(_event_brief(e)) if e else f"일정 {event_id} 없음"
+
+    @tool
+    def find_free_slots(date: str, duration_minutes: int = 30) -> str:
+        """[읽기] 날짜(YYYY-MM-DD)의 근무시간(09~19시) 중 비어 있는 시간대를 반환한다. 일정 제안 전에 사용한다."""
+        day = parse_dt(f"{date}T09:00:00+09:00")
+        slots = store.free_slots(day, duration_minutes)
+        store.audit("tool", name="find_free_slots", args={"date": date, "duration_minutes": duration_minutes}, count=len(slots))
+        return _j([{"start": s.isoformat(), "end": e.isoformat()} for s, e in slots])
+
+    @tool
+    def search_emails(query: str) -> str:
+        """[읽기] 받은 메일함을 키워드(공백 구분, 사람 이름·회사·이메일 주소·주제)로 검색한다. 결과는 요약(snippet)."""
+        res = store.search_emails(query)
+        store.audit("tool", name="search_emails", args={"query": query}, count=len(res))
+        return _j([_email_brief(m) for m in res]) if res else "검색 결과 없음"
+
+    @tool
+    def search_sent_emails(query: str) -> str:
+        """[읽기] 내가 보낸 메일함을 키워드로 검색한다. 이미 회신했거나 처리한 건인지(중복 개입 방지) 확인할 때 사용한다."""
+        res = store.search_emails(query, folder="sent")
+        store.audit("tool", name="search_sent_emails", args={"query": query}, count=len(res))
+        return _j([{**_email_brief(m, full=True), "in_reply_to": m.get("in_reply_to")} for m in res]) if res else "보낸 메일 중 해당 없음"
+
+    @tool
+    def read_email(email_id: str) -> str:
+        """[읽기] 메일 본문 전체를 읽는다."""
+        m = store.get_email(email_id)
+        store.audit("tool", name="read_email", args={"email_id": email_id})
+        return _j(_email_brief(m, full=True)) if m else f"메일 {email_id} 없음"
+
+    @tool
+    def list_recent_emails(hours: int = 48) -> str:
+        """[읽기] 현재 시각 기준 최근 N시간 동안 받은 메일 목록(요약)."""
+        since = store.now - timedelta(hours=hours)
+        res = sorted([m for m in store.inbox if parse_dt(m["date"]) >= since], key=lambda m: m["date"], reverse=True)
+        store.audit("tool", name="list_recent_emails", args={"hours": hours}, count=len(res))
+        return _j([_email_brief(m) for m in res])
+
+    @tool
+    def search_docs(query: str) -> str:
+        """[읽기] 사내 문서와 지난 회의록을 키워드로 검색해 경로 목록을 반환한다."""
+        res = store.search_docs(query)
+        store.audit("tool", name="search_docs", args={"query": query}, count=len(res))
+        return _j(res) if res else "검색 결과 없음"
+
+    @tool
+    def read_doc(path: str) -> str:
+        """[읽기] 문서/회의록 본문을 읽는다. path는 search_docs 결과나 메일 첨부의 경로(예: docs/xxx.md)."""
+        text = store.read_doc(path)
+        store.audit("tool", name="read_doc", args={"path": path})
+        return text if text is not None else f"문서 {path} 없음"
+
+    @tool
+    def get_past_meeting_notes(series: str) -> str:
+        """[읽기] 같은 시리즈(일정의 series 값)의 지난 회의록을 모두 반환한다. 미결 사항 확인에 사용한다."""
+        notes = store.notes_for_series(series)
+        store.audit("tool", name="get_past_meeting_notes", args={"series": series}, count=len(notes))
+        return _j(notes) if notes else "지난 회의록 없음"
+
+    # ----------------------------------------------------------- DECIDE
+    @tool
+    def record_decision(
+        target_id: str,
+        decision: Literal["PREP", "ACT", "SKIP"],
+        reason: str,
+        evidence: list[str],
+    ) -> str:
+        """[판단 기록] 일정(evt-..) 또는 메일(mail-..) 하나에 대한 판단을 기록한다. 검토한 모든 대상마다 정확히 한 번 호출한다.
+        - PREP: 사용자가 들고 들어갈 브리핑/질문 준비가 필요함
+        - ACT: 일정 변경·회신 등 외부 행동이 필요함 (브리핑을 함께 준비해도 됨)
+        - SKIP: 개입하지 않음 (반복 일정, 개인 일정, 정보성 메일 등)
+        evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등."""
+        store.audit("decision", target_id=target_id, decision=decision, reason=reason, evidence=evidence)
+        return f"기록됨: {target_id} → {decision}"
+
+    # -------------------------------------------------------------- ACT
+    @tool
+    def send_email(to: list[str], subject: str, body: str, cc: list[str] | None = None, in_reply_to: str | None = None) -> str:
+        """[외부 행동 · 승인 필요] 메일을 발송한다. 사용자가 승인해야 실행된다."""
+        item = store.send_email(to, subject, body, cc, in_reply_to)
+        store.audit("action_executed", name="send_email", args=item)
+        return f"발송 완료: {subject} → {', '.join(to)}"
+
+    @tool
+    def update_calendar_event(event_id: str, new_start: str, new_end: str, note: str = "") -> str:
+        """[외부 행동 · 승인 필요] 기존 일정의 시간을 변경한다(ISO8601, +09:00). 사용자가 승인해야 실행된다."""
+        try:
+            item = store.update_event(event_id, new_start, new_end, note)
+        except KeyError:
+            return f"일정 {event_id} 없음"
+        clash = store.conflicts(parse_dt(new_start), parse_dt(new_end), ignore={event_id})
+        store.audit("action_executed", name="update_calendar_event", args=item)
+        warn = f" (주의: {', '.join(c['id'] for c in clash)} 와 겹침)" if clash else ""
+        return f"일정 변경 완료: {event_id} {new_start}~{new_end}{warn}"
+
+    @tool
+    def create_calendar_event(title: str, start: str, end: str, attendees: list[str], note: str = "") -> str:
+        """[외부 행동 · 승인 필요] 새 일정(가예약 포함)을 만든다. 사용자가 승인해야 실행된다."""
+        item = store.create_event(title, start, end, attendees, note)
+        store.audit("action_executed", name="create_calendar_event", args=item)
+        return f"일정 생성 완료: {title} {start}~{end}"
+
+    # ------------------------------------------------------- PERSONALIZE
+    profile_path = workspace / "memory" / "AGENTS.md"
+
+    @tool
+    def remember_preference(preference: str) -> str:
+        """[개인화] 사용자가 거절/수정하며 알려준 선호나 규칙을 프로필 메모리에 한 줄로 저장한다. 다음 실행부터 반영된다."""
+        text = profile_path.read_text(encoding="utf-8")
+        header = "## 학습된 선호 (승인 피드백에서 자동 저장)"
+        if header not in text:
+            text = text.rstrip() + f"\n\n{header}\n"
+        text = text.rstrip() + f"\n- {preference.strip()} ({store.now.date().isoformat()})\n"
+        profile_path.write_text(text, encoding="utf-8")
+        store.audit("preference_saved", preference=preference)
+        return "선호를 저장했습니다."
+
+    read = [get_current_time, list_events, get_event, find_free_slots, search_emails, search_sent_emails, read_email,
+            list_recent_emails, search_docs, read_doc, get_past_meeting_notes]
+    return {
+        "read": read,
+        "decide": [record_decision],
+        "act": [send_email, update_calendar_event, create_calendar_event],
+        "personalize": [remember_preference],
+    }

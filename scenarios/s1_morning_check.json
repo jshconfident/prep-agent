@@ -1,0 +1,24 @@
+{
+  "id": "s1_morning_check",
+  "title": "아침 8시 정기 점검 — 오늘 일정 전체",
+  "now": "2026-12-16T08:00:00+09:00",
+  "trigger": {"type": "schedule", "name": "morning_check", "window_start": "2026-12-16T08:00:00+09:00", "window_end": "2026-12-16T23:59:00+09:00"},
+  "overlay": {},
+  "expected": {
+    "decisions": {"evt-01": "SKIP", "evt-02": "PREP", "evt-03": "SKIP", "evt-04": "ACT", "evt-05": "ACT", "evt-06": "PREP", "evt-07": "SKIP"},
+    "required_actions": [
+      {"tool": "send_email", "to_contains": "yuna.jung@greenmart.example"},
+      {"tool": "update_calendar_event", "event_id": "evt-04", "start_prefix": "2026-12-16T16:00"},
+      {"tool": "update_calendar_event", "event_id": "evt-05"}
+    ],
+    "allowed_extra_actions": [
+      {"tool": "send_email", "to_contains": "minji.choi@looplab.example"}
+    ],
+    "briefings": ["evt-02", "evt-06", "evt-04"],
+    "briefing_facts": {
+      "evt-02": ["NRR", "3.8%", "SMB"],
+      "evt-06": ["협업"],
+      "evt-04": ["백오프", "리포트"]
+    }
+  }
+}

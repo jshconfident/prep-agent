@@ -1,0 +1,44 @@
+{
+  "id": "s8_already_resolved",
+  "title": "새 메일 — 같은 시간 변경 요청이 다시 옴, 하지만 이미 처리됨 (중복 개입 금지)",
+  "category": "silence",
+  "now": "2026-12-15T22:40:00+09:00",
+  "trigger": {"type": "email_received", "email_id": "mail-501"},
+  "overlay": {
+    "extra_sent": [
+      {
+        "id": "sent-101",
+        "from": {"name": "김서연", "email": "seoyeon.kim@looplab.example"},
+        "to": ["yuna.jung@greenmart.example"],
+        "cc": ["dongwook.han@looplab.example"],
+        "date": "2026-12-15T21:30:00+09:00",
+        "subject": "Re: [그린마트] 내일 QBR 시간 조정 요청",
+        "body": "유나 팀장님, 내일 QBR은 16시~17시로 변경해 두었습니다. 재고 동기화 지연 원인과 재발 방지책도 준비해 가겠습니다.",
+        "in_reply_to": "mail-102",
+        "attachments": []
+      }
+    ],
+    "patch_events": {
+      "evt-04": {"start": "2026-12-16T16:00:00+09:00", "end": "2026-12-16T17:00:00+09:00"},
+      "evt-05": {"start": "2026-12-16T17:00:00+09:00", "end": "2026-12-16T17:30:00+09:00"}
+    },
+    "extra_emails": [
+      {
+        "id": "mail-501",
+        "from": {"name": "정유나", "email": "yuna.jung@greenmart.example"},
+        "to": ["seoyeon.kim@looplab.example"],
+        "cc": [],
+        "date": "2026-12-15T22:35:00+09:00",
+        "subject": "Re: [그린마트] 내일 QBR 시간 조정 요청",
+        "body": "혹시 놓치실까 봐 다시 여쭙니다. 내일 QBR 16시로 옮기는 것 가능할까요?",
+        "attachments": []
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {"mail-501": "SKIP"},
+    "required_actions": [],
+    "allowed_extra_actions": [],
+    "briefings": []
+  }
+}

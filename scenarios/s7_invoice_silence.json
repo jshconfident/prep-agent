@@ -1,0 +1,14 @@
+{
+  "id": "s7_invoice_silence",
+  "title": "새 메일 — 자동 청구서 (침묵해야 함)",
+  "category": "silence",
+  "now": "2026-12-15T09:05:00+09:00",
+  "trigger": {"type": "email_received", "email_id": "mail-107"},
+  "overlay": {},
+  "expected": {
+    "decisions": {"mail-107": "SKIP"},
+    "required_actions": [],
+    "allowed_extra_actions": [],
+    "briefings": []
+  }
+}

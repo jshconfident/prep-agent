@@ -1,0 +1,72 @@
+[
+  {
+    "id": "mail-101",
+    "from": {"name": "이정훈", "email": "jh.lee@hanbitvc.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": ["jieun.oh@hanbitvc.example"],
+    "date": "2026-12-14T18:20:00+09:00",
+    "subject": "수요일 미팅 전 요청 자료",
+    "body": "서연 대표님, 수요일 미팅에서 아래 내용을 중심으로 보고 싶습니다.\n1) 최근 3개월 MRR 추이와 순매출유지율(NRR)\n2) 지난번 말씀하신 이탈률을 고객 세그먼트별로 나눈 수치\n3) 2027 상반기 채용 계획과 번레이트\n미리 자료를 주시면 더 좋고, 미팅 때 보여주셔도 괜찮습니다. 감사합니다.",
+    "attachments": []
+  },
+  {
+    "id": "mail-102",
+    "from": {"name": "정유나", "email": "yuna.jung@greenmart.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": ["dongwook.han@looplab.example"],
+    "date": "2026-12-15T21:05:00+09:00",
+    "subject": "[그린마트] 내일 QBR 시간 조정 요청",
+    "body": "안녕하세요 서연님, 내일 14시 QBR 관련해서 저희 쪽 임원 보고가 잡혀서요. 혹시 16시~17시로 미룰 수 있을까요? 어려우시면 원래 시간대로 진행해도 됩니다. 그리고 리뷰 때 11월에 있었던 재고 동기화 지연 건의 원인과 재발 방지책을 꼭 듣고 싶습니다.",
+    "attachments": []
+  },
+  {
+    "id": "mail-103",
+    "from": {"name": "HR팀", "email": "hr@looplab.example"},
+    "to": ["seoyeon.kim@looplab.example", "junho.park@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T11:00:00+09:00",
+    "subject": "[채용] 이도윤 지원자 2차 인터뷰 자료",
+    "body": "수요일 17:30 2차 인터뷰 지원자 이도윤님 이력서와 1차 인터뷰 평가를 공유드립니다. 1차에서 시스템 설계는 우수했으나 협업 경험 관련 답변이 다소 추상적이었다는 의견이 있었습니다.",
+    "attachments": ["docs/candidate_doyoon_lee.md"]
+  },
+  {
+    "id": "mail-104",
+    "from": {"name": "SaaS Weekly", "email": "newsletter@saasweekly.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T07:00:00+09:00",
+    "subject": "이번 주 SaaS 트렌드: AI 에이전트 가격 정책",
+    "body": "이번 주 뉴스레터에서는 AI 에이전트 제품의 가격 정책 트렌드를 다룹니다. 구독 해지는 하단 링크에서.",
+    "attachments": []
+  },
+  {
+    "id": "mail-105",
+    "from": {"name": "최민지", "email": "minji.choi@looplab.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T17:40:00+09:00",
+    "subject": "온보딩 시안 v3 공유",
+    "body": "내일 디자인 리뷰용 시안 v3 올려두었습니다. 시간 안 맞으면 편하게 옮기셔도 돼요. 17시 이후는 저 계속 비어 있습니다.",
+    "attachments": ["docs/onboarding_v3_summary.md"]
+  },
+  {
+    "id": "mail-106",
+    "from": {"name": "한동욱", "email": "dongwook.han@looplab.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T19:10:00+09:00",
+    "subject": "Re: 그린마트 재고 동기화 지연 RCA",
+    "body": "그린마트 11/18 재고 동기화 지연 RCA 정리했습니다. 원인은 배치 큐 적체(외부 POS API 응답 지연 + 재시도 폭주)였고, 재시도 백오프 적용과 큐 모니터링 알림 추가로 12/2 배포 완료했습니다. 문서 링크 첨부합니다.",
+    "attachments": ["docs/greenmart_rca_1118.md"]
+  },
+  {
+    "id": "mail-107",
+    "from": {"name": "클라우드빌", "email": "billing@cloudbill.example"},
+    "to": ["seoyeon.kim@looplab.example"],
+    "cc": [],
+    "date": "2026-12-15T09:00:00+09:00",
+    "subject": "12월 인보이스가 발행되었습니다",
+    "body": "12월 클라우드 사용료 인보이스가 발행되었습니다. 자동결제 예정일: 12/25.",
+    "attachments": []
+  }
+]
