@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .store import Store, parse_dt
+from .store import Store, is_briefing_for, parse_dt
 
 MARK = {"PREP": "📝 준비", "ACT": "⚡ 조치", "SKIP": "— 건드리지 않음"}
 
@@ -49,7 +49,7 @@ def write_daysheet(sc: dict[str, Any], store: Store, workspace: Path, targets: l
             when = f"~~{_hm(c['before']['start'])}~~ → **{_hm(c['after']['start'])}~{_hm(c['after']['end'])}**"
         else:
             when = f"{_hm(ev['start'])}~{_hm(ev['end'])}"
-        brief = next((o for o in outputs if o.endswith(f"/{eid}_briefing.md")), None)
+        brief = next((o for o in outputs if is_briefing_for(o, eid)), None)
         link = f"[브리핑]({Path(brief).name})" if brief else ""
         status = "⚠ 자동 검증 실패로 보류" if eid in held else ""
         label = MARK.get(d["decision"], d["decision"]) if d else "❓ 판단 없음"

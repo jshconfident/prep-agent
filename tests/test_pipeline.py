@@ -207,6 +207,40 @@ def scope_checks() -> dict[str, bool]:
             {"name": "update_calendar_event", "args": {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
                                                        "new_end": "2026-12-16T17:00:00+09:00"}}, store) is not None,
         "brief: repeated filler detected": _repetitive(bad),
+        **email_scope_checks(),
+    }
+
+
+def email_scope_checks() -> dict[str, bool]:
+    """s3-style new-mail trigger (newsletter mail-104): only that mail is judged."""
+    import time as _t
+
+    from prep_agent.runner import quarantine_out_of_scope, review_targets, validate_action
+    from prep_agent.store import Store, is_briefing_for
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s3")
+    run_dir = ROOT / "runs" / "_test_scope_mail"
+    store = Store.load(run_dir, sc["now"])
+    store.scope, store.scope_kind = review_targets(sc, store), "email"
+    record = next(t for t in build_tools(store, ROOT / "runs" / "_test_workspace")["decide"] if t.name == "record_decision")
+    ws = ROOT / "runs" / "_test_ws_scope"
+    out = ws / "outputs" / "2026-12-15"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "mail-101_briefing.md").write_text("x", encoding="utf-8")
+    (out / "mail-104_briefing.md").write_text("x", encoding="utf-8")
+    t0 = _t.time() - 0.5
+    moved = quarantine_out_of_scope(store, ws, t0, run_dir)
+    return {
+        "email scope: other mail decision refused": record.invoke(
+            {"target_id": "mail-101", "decision": "PREP", "reason": "r", "evidence": ["mail-101"]}).startswith("기록 안 됨"),
+        "email scope: trigger mail decision accepted": record.invoke(
+            {"target_id": "mail-104", "decision": "SKIP", "reason": "뉴스레터", "evidence": []}).startswith("기록됨"),
+        "email scope: reply to another mail blocked": validate_action(mail(), store) is not None,
+        "email scope: out-of-scope briefing quarantined": moved == ["outputs/2026-12-15/mail-101_briefing.md"]
+            and (out / "mail-104_briefing.md").exists() and not (out / "mail-101_briefing.md").exists(),
+        "brief: slugged file name recognised": is_briefing_for("outputs/2026-12-16/evt-02_hanbit-vc_briefing.md", "evt-02")
+            and not is_briefing_for("outputs/2026-12-16/evt-020_briefing.md", "evt-02"),
     }
 
 

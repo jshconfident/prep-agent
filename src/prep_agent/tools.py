@@ -150,9 +150,11 @@ def build_tools(store: Store, workspace: Path) -> dict[str, list]:
         elif store.get_event(target_id) is None and store.get_email(target_id) is None:
             problem = f"{target_id} 는 없는 일정/메일 id 다."
         elif not store.in_scope(target_id):
-            problem = (f"{store.label(target_id)} 는 이번 검토 대상이 아니다(대상: {', '.join(store.label(i) for i in store.scope)}). "
-                       "메일은 판단 대상이 아니라 근거다: 대상 일정에 관한 메일이면 그 일정의 evidence 에 넣고, "
-                       "검토 구간 밖 일정에 관한 메일이면 판단도 행동도 하지 마라.")
+            problem = f"{store.label(target_id)} 는 이번 검토 대상이 아니다(대상: {', '.join(store.label(i) for i in store.scope)}). "
+            problem += ("메일은 판단 대상이 아니라 근거다: 대상 일정에 관한 메일이면 그 일정의 evidence 에 넣고, "
+                        "검토 구간 밖 일정에 관한 메일이면 판단도 행동도 하지 마라." if store.scope_kind == "schedule" else
+                        "이번 실행은 새로 도착한 그 메일 하나만 판단한다. 다른 메일·일정은 판단하지 말고, 관련 있으면 evidence 에만 넣어라. "
+                        "그 메일이 요청한 일정 변경·생성은 판단 없이 도구 호출로 제안하면 된다.")
         auto_evidence = False
         if not problem and not evidence:
             # A SKIP of a routine event is backed by the event itself. For PREP/ACT ask once for real

@@ -25,6 +25,12 @@ def parse_dt(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def is_briefing_for(filename: str, target: str) -> bool:
+    """'evt-02_briefing.md' and slugged names like 'evt-02_hanbit-vc_briefing.md'."""
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    return name == f"{target}_briefing.md" or (name.startswith(f"{target}_") and name.endswith("_briefing.md"))
+
+
 def _overlaps(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datetime) -> bool:
     return a_start < b_end and b_start < a_end
 
@@ -39,6 +45,7 @@ class Store:
     sent: list[dict[str, Any]] = field(default_factory=list)
     # schedule triggers: the event ids under review (None = no scope limit, e.g. email triggers)
     scope: list[str] | None = None
+    scope_kind: str | None = None  # "schedule" (events in a window) or "email" (the trigger mail)
     # events outside the scope that validation itself suggested moving (to clear a clash)
     knock_on: set[str] = field(default_factory=set)
 

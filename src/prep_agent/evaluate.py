@@ -22,7 +22,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .runner import RunResult, auto_approver, load_scenario, run_with_requirements
-from .store import ROOT, Store, parse_dt
+from .store import ROOT, Store, is_briefing_for, parse_dt
 
 console = Console()
 
@@ -98,7 +98,7 @@ def score(res: RunResult) -> dict[str, Any]:
         out_text[rel] = (res.workspace / rel).read_text(encoding="utf-8")
     brief_rows = []
     for target in exp.get("briefings", []):
-        files = [t for p, t in out_text.items() if target in Path(p).name]
+        files = [t for p, t in out_text.items() if is_briefing_for(p, target)]
         facts = exp.get("briefing_facts", {}).get(target, [])
         hit = [f for f in facts if files and any(f in t for t in files)]
         brief_rows.append({"target": target, "exists": bool(files), "facts": f"{len(hit)}/{len(facts)}",

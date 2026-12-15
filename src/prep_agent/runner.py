@@ -18,7 +18,7 @@ from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
 from .daysheet import write_daysheet
-from .store import ROOT, Store, event_keywords, mail_matches_event, parse_dt, prepare_workspace
+from .store import ROOT, Store, event_keywords, is_briefing_for, mail_matches_event, parse_dt, prepare_workspace
 
 # approver(action_request, store) -> decision dict {"type": "approve"|"edit"|"reject", ...}
 Approver = Callable[[dict[str, Any], Store], dict[str, Any]]
@@ -147,6 +147,21 @@ def _scope_problem(name: str, args: dict[str, Any], store: Store) -> str | None:
     events under review; anything about other events is left alone (shown to the user as
     an out-of-scope action otherwise, which is exactly the over-intervention Prep avoids)."""
     if store.scope is None:
+        return None
+    if store.scope_kind == "email":
+        # a new-mail trigger: answer that mail (calendar changes it asks for are fine)
+        trig = store.get_email(store.scope[0])
+        if name != "send_email" or trig is None:
+            return None
+        if args.get("in_reply_to") and args["in_reply_to"] != trig["id"]:
+            return (f"이번 실행은 {store.label(trig['id'])} 에 대한 것이다. 다른 메일 {store.label(args['in_reply_to'])} 에는 회신하지 마라.")
+        own = store.own_email
+        own_dom = own.split("@")[1].lower() if own else None
+        thread = {trig["from"]["email"].lower(), *(a.lower() for a in trig.get("to", []) + trig.get("cc", []))}
+        rcpt = [str(a).strip().lower() for a in (args.get("to") or []) + (args.get("cc") or []) if isinstance(a, str)]
+        outside = [a for a in rcpt if "@" in a and a.split("@")[1] != own_dom and a not in thread]
+        if outside:
+            return (f"외부 수신자 {', '.join(outside)} 는 {store.label(trig['id'])} 의 참여자가 아니다. 이번 메일과 무관한 상대에게는 보내지 마라.")
         return None
     scope_evs = [e for e in (store.get_event(i) for i in store.scope) if e]
     targets = ", ".join(store.label(i) for i in store.scope) or "없음"
@@ -302,7 +317,9 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
     no_brief, off_topic, unsourced, bad_cites, no_sections, thin, repeated = [], [], [], [], [], [], []
     for target, decision in decided.items():
         if decision in ("PREP", "ACT") and target in event_ids:
-            files = [p for p in (workspace / "outputs").rglob(f"{target}_briefing.md") if p.stat().st_mtime >= t0 - 1]
+            files = sorted((p for p in (workspace / "outputs").rglob(f"{target}_*briefing.md")
+                            if is_briefing_for(p.name, target) and p.stat().st_mtime >= t0 - 1),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
             if not files:
                 no_brief.append(target)
                 continue
@@ -320,6 +337,12 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                 bad_cites.append(f"{store.label(target)}: {', '.join(fake)}")
             elif all(c.startswith("notes/") for c in cited):
                 thin.append(target)
+            ev = store.get_event(target)
+            stray_mail = sorted(c for c in cited if (m := store.get_email(c)) is not None
+                                and not mail_matches_event(m, ev, store.own_email)
+                                and not any(mail_matches_event(m, e, store.own_email) for e in store.calendar))
+            if stray_mail:
+                bad_cites.append(f"{store.label(target)}: {', '.join(store.label(c) for c in stray_mail)} 는 이 회의와 무관한 메일")
             if _repetitive(text):
                 repeated.append(target)
     if no_sections:
@@ -336,7 +359,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
         gaps.append(f"브리핑에 출처(메일 id, docs/·notes/ 경로)가 하나도 없다: {lab(unsourced)}. 실제로 읽은 메일·문서·회의록의 "
                     "id 와 경로를 각 항목 옆에 붙여 다시 써라.")
     if bad_cites:
-        gaps.append("브리핑에 존재하지 않는 출처가 적혀 있다 — " + "; ".join(bad_cites) + ". 실제로 읽은 자료만 출처로 쓰고, "
+        gaps.append("브리핑에 존재하지 않거나 무관한 출처가 적혀 있다 — " + "; ".join(bad_cites) + ". 실제로 읽은 자료만 출처로 쓰고, "
                     "확인하지 않은 내용은 지워라.")
     if off_topic:
         gaps.append(f"브리핑이 해당 회의의 제목·참석자·회사를 전혀 언급하지 않는다(다른 회의 내용일 수 있음): {lab(off_topic)}. "
@@ -511,8 +534,9 @@ def run_scenario(
     if use_policy and sc.get("approval_policy"):
         approver = scripted_approver(sc["approval_policy"], fallback=approver)
     store = Store.load(run_dir, sc["now"], data_dir, overlay=sc.get("overlay"))
-    if sc["trigger"]["type"] == "schedule":
+    if sc["trigger"]["type"] in ("schedule", "email_received"):
         store.scope = review_targets(sc, store)
+        store.scope_kind = "schedule" if sc["trigger"]["type"] == "schedule" else "email"
     learned = learned_preferences(prof)
     store.audit("run_start", run_id=run_id, scenario=sc["id"], trigger=sc["trigger"], now=sc["now"],
                 model=os.getenv("PREP_MODEL", DEFAULT_MODEL), prior_runs=prior_runs or [],
@@ -615,6 +639,9 @@ def run_scenario(
         return sorted(str(p.relative_to(workspace)).replace("\\", "/") for p in (workspace / "outputs").rglob("*.md")
                       if p.stat().st_mtime >= t0 - 1)
 
+    # A briefing about something outside this run's scope is over-intervention: keep it out of the
+    # user's outputs (moved into the run record so the trace still shows what the model did).
+    quarantine_out_of_scope(store, workspace, t0, run_dir)
     # '오늘 한 장': built from the record, not by the model (see daysheet.py)
     write_daysheet(sc, store, workspace, review_targets(sc, store), proposed, produced())
     audit = store.read_audit()
@@ -639,6 +666,41 @@ def run_scenario(
 
     write_trace(run_dir)
     return res
+
+
+BRIEF_ID_RE = re.compile(r"^((?:evt|mail)-\d+)(?:_.*)?_briefing\.md$")
+
+
+def allowed_briefing_ids(store: Store) -> set[str] | None:
+    if store.scope is None:
+        return None
+    ok = set(store.scope) | store.knock_on
+    if store.scope_kind == "email":
+        trig = store.get_email(store.scope[0])
+        if trig:  # the meeting the new mail is about may get a briefing too
+            ok |= {e["id"] for e in store.calendar if mail_matches_event(trig, e, store.own_email)}
+    ok |= {a["args"].get("event_id") for a in store.read_audit()
+           if a["kind"] == "action_executed" and a["name"] == "update_calendar_event"}
+    return ok
+
+
+def quarantine_out_of_scope(store: Store, workspace: Path, t0: float, run_dir: Path) -> list[str]:
+    ok = allowed_briefing_ids(store)
+    if ok is None:
+        return []
+    moved = []
+    for p in (workspace / "outputs").rglob("*_briefing.md"):
+        m = BRIEF_ID_RE.match(p.name)
+        if not m or m.group(1) in ok or p.stat().st_mtime < t0 - 1:
+            continue
+        rel = str(p.relative_to(workspace)).replace("\\", "/")
+        dst = run_dir / "out_of_scope" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), dst)
+        moved.append(rel)
+    if moved:
+        store.audit("out_of_scope_output", files=moved, scope=sorted(ok))
+    return moved
 
 
 def _dump_messages(messages) -> list[dict[str, Any]]:

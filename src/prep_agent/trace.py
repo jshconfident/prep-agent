@@ -47,6 +47,10 @@ def write_trace(run_dir: Path) -> Path:
     aborted = [a for a in audit if a["kind"] == "run_aborted"]
     if aborted:
         L.append(f"- ⚠ 중단: {aborted[0]['reason']} — 그 시점까지의 기록")
+    for a in audit:
+        if a["kind"] == "out_of_scope_output":
+            L.append(f"- ⚠ 검토 대상 밖 브리핑 {len(a['files'])}건을 결과물에서 빼서 out_of_scope/ 에 보관: "
+                     f"{', '.join(a['files'])} (대상: {', '.join(a['scope'])})")
     L.append("")
 
     L += ["## 1. 입력 이벤트", "", "```json", json.dumps(start.get("trigger", {}), ensure_ascii=False, indent=2), "```", ""]
