@@ -96,8 +96,11 @@ def _people(store: Store) -> dict[str, str]:
 
 
 def _reply_to(mail: dict[str, Any], store: Store) -> str:
-    """The exact recipients of a reply-all, as tool arguments."""
+    """The exact recipients of a reply-all, as tool arguments (the colleague, when a learned rule says so)."""
     own = (store.own_email or "").lower()
+    for r in store.mail_rules:
+        if mail["from"]["email"].lower().endswith("@" + r["domain"]):
+            return f'to=["{r["delegate"]}"], cc=[], in_reply_to="{mail["id"]}"'
     cc = [a for a in mail.get("to", []) + mail.get("cc", []) if a.lower() not in (own, mail["from"]["email"].lower())]
     return f'to=["{mail["from"]["email"]}"], cc={json.dumps(cc)}, in_reply_to="{mail["id"]}"'
 
@@ -145,7 +148,9 @@ def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, bod
     if internal:
         out.append(f"본문에 내부 문서 경로나 id({', '.join(internal)})가 있다. 받는 사람은 열 수 없고 밖으로 나가면 안 된다. "
                    "경로 대신 문서를 read_doc 로 읽어 실제 내용과 숫자를 적어라.")
-    echoed = _echoed(body, orig["body"]) if orig else None
+    # quoting the request to the colleague who takes it over is the point of a hand-over, not an echo
+    to_outside = any(not a.endswith("@" + own.split("@")[-1]) for a in want)
+    echoed = _echoed(body, orig["body"]) if orig and to_outside else None
     if echoed:
         out.append(f"'{echoed}' 는 상대가 우리에게 쓴 문장이다. 되돌려 보내지 말고 그 줄을 빼거나 우리 쪽 답으로 바꿔라.")
     blanks = PLACEHOLDER_RE.findall(body)
@@ -433,6 +438,9 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
         if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
             return (f"{key} 는 이메일 주소 문자열의 리스트여야 한다. 예: [\"name@company.example\"], 없으면 [] "
                     f"(받은 값: {json.dumps(value, ensure_ascii=False)}).")
+    if args.get("in_reply_to") is not None and not isinstance(args["in_reply_to"], str):
+        return (f"in_reply_to 는 메일 id 문자열 하나여야 한다. 예: \"mail-101\" "
+                f"(받은 값: {json.dumps(args['in_reply_to'], ensure_ascii=False)}).")
     scope = _scope_problem(name, args, store)
     if scope:
         return scope

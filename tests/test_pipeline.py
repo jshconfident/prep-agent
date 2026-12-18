@@ -424,6 +424,34 @@ def act_without_action_found() -> bool:
     return len(asked) == 1 and "evt-06" in asked[0]
 
 
+def hand_over_checks() -> dict[str, bool]:
+    """s11 on 87e20e2: the customer was protected, but every hand-over was refused for quoting the request."""
+    from prep_agent.runner import _reply_to, validate_action
+    from prep_agent.store import Store
+
+    sc = load_scenario("s11")
+    st = Store.load(RUNS / "_test_handover", sc["now"], overlay=sc["overlay"])
+    st.scope, st.scope_kind = ["mail-120"], "email"
+    unread = validate_action({"name": "send_email", "args": {"to": ["dongwook.han@looplab.example"], "subject": "전달",
+                              "body": "한동욱님, 매장 40개 기준 견적입니다.", "in_reply_to": "mail-120"}}, st) or ""
+    st.audit("tool", name="read_email", args={"email_id": "mail-120"})
+    rule = {"domain": "greenmart.example", "delegate": "dongwook.han@looplab.example", "delegate_name": "한동욱", "reason": "r"}
+    quote = "그린마트 정유나 팀장이 2027년 갱신 견적(매장 40개 기준)을 미리 받아볼 수 있을까요? 오전 중에 회신 부탁드립니다."
+    mail = lambda to, body, ref="mail-120": validate_action({"name": "send_email", "args": {  # noqa: E731
+        "to": [to], "cc": [], "subject": "전달", "body": body, "in_reply_to": ref}}, st) or ""
+    echo = mail("yuna.jung@greenmart.example", "정유나님, 갱신 견적을 미리 받아볼 수 있을까요?")
+    st.mail_rules = [rule]
+    colleague = "dongwook.han@looplab.example"
+    return {
+        "hand-over: a figure from a mail nobody opened is still refused": "40개" in unread,
+        "hand-over: quoting the request to the colleague passes": mail(colleague, "한동욱님, " + quote + " 대신 회신해 주세요.") == "",
+        "hand-over: the same sentence back to the customer does not": "되돌려" in echo,
+        "hand-over: hints name the colleague, not the customer": colleague in _reply_to(st.get_email("mail-120"), st)
+            and "yuna" not in _reply_to(st.get_email("mail-120"), st),
+        "shape: in_reply_to that is not a string is explained": "문자열" in mail(colleague, "한동욱님, 전달합니다.", {"mail-120": True}),
+    }
+
+
 def learned_rule_checks() -> dict[str, bool]:
     """s11 on f521a9a: the learned preference was in the prompt, yet the model wrote to the customer."""
     from prep_agent.runner import run_with_requirements, validate_action
@@ -444,6 +472,7 @@ def learned_rule_checks() -> dict[str, bool]:
     return {
         "rule: learned rejection enforced in the next run": any(
             a["kind"] == "validation_reject" and "dongwook.han" in a["problem"] for a in audit) and sent == [["dongwook.han@looplab.example"]],
+        **hand_over_checks(),
         "rule: shown in the trace": "강제하는 규칙" in (res.run_dir / "trace.md").read_text(encoding="utf-8"),
         "rule: no rule without a rejection (s11c)": validate_action({"name": direct[0], "args": direct[1]}, plain) is None,
         "rule: other companies unaffected": audit[0]["mail_rules"] != [] and all(

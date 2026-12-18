@@ -241,7 +241,7 @@ def correct_citations(text: str, wanted: list[str], store: Store) -> tuple[str, 
     read = read_sources(store)
     srcs = [w for w in wanted if w in read]
     for cut in fake_citations(text, store):  # a source cut short while writing: 'mail-10', '18.md'
-        whole = [w for w in srcs if (w.startswith(cut) and len(cut) >= 7) or (cut.endswith(".md") and w.endswith(cut))]
+        whole = [w for w in srcs or read if (w.startswith(cut) and len(cut) >= 7) or (cut.endswith(".md") and w.endswith(cut))]
         if len(whole) == 1:
             text = re.sub(rf"(?<![\w./\-]){re.escape(cut)}(?![\w])", whole[0], text)
     out, fixed, section = [], [], ""
