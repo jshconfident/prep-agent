@@ -95,6 +95,11 @@ def write_trace(run_dir: Path) -> Path:
         L += [f"- {a['target_id']}{' (중단)' if a['kind'] == 'briefing_giveup' else ''}: {' / '.join(a['problems'])}" for a in refused]
         L.append("")
 
+    relabelled = [(a["target_id"], x) for a in audit if a["kind"] == "briefing_saved" for x in a.get("fixed_citations", [])]
+    if relabelled:
+        L += ["### 출처 표기를 바로잡은 줄 (내용은 그대로, 실제로 그 사실이 있는 자료로 교체)", ""]
+        L += [f"- {t}: {x}" for t, x in relabelled] + [""]
+
     # decisions
     decisions = [a for a in audit if a["kind"] == "decision"]
     L += ["## 4. 판단과 근거 (record_decision)", "", "| 대상 | 판단 | 이유 | 근거 |", "|---|---|---|---|"]

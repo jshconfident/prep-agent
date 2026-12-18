@@ -102,7 +102,7 @@ def _reply_to(mail: dict[str, Any], store: Store) -> str:
     return f'to=["{mail["from"]["email"]}"], cc={json.dumps(cc)}, in_reply_to="{mail["id"]}"'
 
 
-def _recipient_problem(to: list[str], orig: dict[str, Any] | None, body: str, store: Store) -> str | None:
+def _recipient_problem(to: list[str], orig: dict[str, Any] | None, store: Store) -> str | None:
     own = (store.own_email or "").lower()
     want = {a.strip().lower() for a in to}
     hint = f" 회신이면 {_reply_to(orig, store)} 로 보낸다." if orig else " 요청한 메일의 발신자에게 in_reply_to 와 함께 보낸다."
@@ -112,24 +112,53 @@ def _recipient_problem(to: list[str], orig: dict[str, Any] | None, body: str, st
     if orig and not orig["from"]["email"].lower().endswith(own_dom):
         if orig["from"]["email"].lower() not in want and not all(a.endswith(own_dom) for a in want):
             return f"{store.label(orig['id'])} 에 대한 회신인데 원 발신자가 받는 사람에 없다." + hint
+    return None
+
+
+PLACEHOLDER_RE = re.compile(r"\[[^\]\n]*(?:링크|첨부|입력|삽입|기입|이름|수치|자료|여기)[^\]\n]*\]")
+
+
+def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, body: str, store: Store) -> list[str]:
+    """Everything wrong with the wording, in one answer: told one thing at a time, a small model
+    used up its tries on three separate fixes and the finished mail was thrown away (s9)."""
+    own = (store.own_email or "").lower()
+    want = {a.strip().lower() for a in to}
+    out = []
+    unread = []
+    for ev in store.calendar if orig else []:
+        if clearly_about(orig, ev, store):
+            unread += [d for d in related_sources(ev, store)["docs"] if d not in unread and d not in read_sources(store)]
+    facts = f" 먼저 {how_to_read(unread, store)} 로 문서를 읽어라." if unread else ""
+    garbled = re.findall(r"\S*[가-힣][a-z]{2,}\S*", subject + " " + body)
+    if garbled:
+        out.append(f"한글과 영문이 섞여 깨진 단어가 있다: {', '.join(dict.fromkeys(garbled[:3]))}. 바르게 고쳐 써라.")
     internal = sorted(citations(body) | set(re.findall(r"\b(?:docs|notes|outputs)/\S+", body)))
     if internal:
-        return (f"본문에 내부 문서 경로나 id({', '.join(internal)})가 있다. 받는 사람은 열 수 없고 밖으로 나가면 안 된다. "
-                "경로 대신 문서를 read_doc 로 읽어 실제 내용과 숫자를 적어라.")
+        out.append(f"본문에 내부 문서 경로나 id({', '.join(internal)})가 있다. 받는 사람은 열 수 없고 밖으로 나가면 안 된다. "
+                   "경로 대신 문서를 read_doc 로 읽어 실제 내용과 숫자를 적어라.")
+    blanks = PLACEHOLDER_RE.findall(body)
+    if blanks:
+        out.append(f"채우지 않은 자리({', '.join(dict.fromkeys(blanks))})가 있다. 실제 내용을 적거나 그 줄을 빼라.")
+    figures = ungrounded_figures(body, store)
+    if figures:
+        out.append(f"본문의 숫자 {', '.join(figures)} 는 이번에 읽은 자료 어디에도 없다. 관련 문서를 search_docs·read_doc 로 읽고 "
+                   "거기 적힌 숫자만 쓰거나, 숫자를 빼라.")
     me = _people(store).get(own, "")
     if len(me) == 3 and f"{me[1:]} {me[0]}" in body:
-        return f"서명의 이름 순서가 틀렸다. '{me}' 로 써라."
+        out.append(f"서명의 이름 순서가 틀렸다. '{me}' 로 써라.")
     if re.search(r"첨부", body):
-        return "이 도구는 파일을 첨부할 수 없다. '첨부'라고 쓰지 말고 필요한 내용(숫자·사실)을 본문에 직접 적어라."
+        out.append("이 도구는 파일을 첨부할 수 없다. '첨부'라고 쓰지 말고 필요한 내용(숫자·사실)을 본문에 직접 적어라.")
     # the greeting must address the person it goes to (a hand-over to a colleague is not a letter to the customer)
     names = _people(store)
     opening = body.strip()[:25]
     called = {n for a, n in names.items() if len(n) >= 3 and (n in opening or n[1:] + "님" in opening) and a != own}
     mine = {names.get(a, "") for a in want}
     if called and not called & mine:
-        return (f"받는 사람은 {', '.join(n for n in mine if n) or ', '.join(want)} 인데 본문이 {', '.join(called)} 에게 쓴 글이다. "
-                "받는 사람의 이름으로 시작하고, 담당자에게 넘기는 메일이면 누가 무엇을 언제까지 요청했는지 설명하고 대신 답해 달라고 써라.")
-    return None
+        out.append(f"받는 사람은 {', '.join(n for n in mine if n) or ', '.join(want)} 인데 본문이 {', '.join(called)} 에게 쓴 글이다. "
+                   "받는 사람의 이름으로 시작하고, 담당자에게 넘기는 메일이면 누가 무엇을 언제까지 요청했는지 설명하고 대신 답해 달라고 써라.")
+    if out and facts and (internal or blanks or figures or "첨부" in body):
+        out.append(facts.strip())
+    return out
 
 
 def _unasked_mail(to: list[str], orig: dict[str, Any] | None, store: Store) -> str | None:
@@ -189,10 +218,7 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
     unasked = _unasked_mail(to, orig, store)
     if unasked:
         return unasked
-    garbled = re.findall(r"\S*[가-힣][a-z]{2,}\S*", str(args.get("subject", "")) + " " + str(args.get("body", "")))
-    if garbled:
-        return f"한글과 영문이 섞여 깨진 단어가 있다: {', '.join(garbled[:3])}. 바르게 고쳐 써라."
-    wrong = _recipient_problem(to, orig, str(args.get("body", "")), store)
+    wrong = _recipient_problem(to, orig, store)
     if wrong:
         return wrong
     if orig is not None:
@@ -202,11 +228,14 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
         if outsiders:
             return (f"{args['in_reply_to']} 회신에 원 메일 참여자가 아닌 외부 주소 {', '.join(outsiders)} 가 들어 있다(정보 유출 위험). "
                     f"원 메일의 발신자·수신자·참조({', '.join(sorted(thread))})만 넣는다.")
-    body = args.get("body", "")
-    figures = ungrounded_figures(body, store)
-    if figures:
-        return (f"본문의 숫자 {', '.join(figures)} 는 이번에 읽은 자료 어디에도 없다. 관련 문서를 search_docs·read_doc 로 읽고 "
-                "거기 적힌 숫자만 쓰거나, 숫자를 빼라.")
+    body = str(args.get("body", ""))
+    problems = _text_problems(to, orig, str(args.get("subject", "")), body, store)
+    change = _unmade_change(body, store, pending)
+    return " / ".join(problems + ([change] if change else [])) or None
+
+
+def _unmade_change(body: str, store: Store, pending: list[dict[str, Any]]) -> str | None:
+    """The mail states a calendar change as done: it must match one that was really made."""
     if CONFIRMED_CHANGE_RE.search(body):
         done = [a["args"] for a in store.read_audit()
                 if a["kind"] == "action_executed" and a["name"] in ("update_calendar_event", "create_calendar_event")]
@@ -418,7 +447,7 @@ def _pending_requests_hint(targets: list[str], store: Store) -> str:
             docs = related_sources(ev, store)["docs"]
             out.append(f"{store.label(ev['id'])} 에 관해 {m['from']['name']} 이 보낸 메일 {m['id']}: '{m['body'][:200]}'. 선호가 이 요청에 해당하면 "
                        + (f"① {how_to_read(docs, store)} 로 수치를 읽고 ② " if docs else "")
-                       + f"send_email({_reply_to(m, store)}, subject=..., body=...) 를 호출하라. 본문에는 요청 항목별 답을 문서의 숫자 그대로 적는다. ")
+                       + f"send_email({_reply_to(m, store)}, subject=..., body=...) 를 호출하라. 본문은 '{m['from']['name']}님,' 으로 시작하고, 요청 항목별 답을 문서의 숫자 그대로 적는다. ")
     return "".join(out)
 
 
@@ -655,8 +684,31 @@ def record_summary(store: Store) -> str:
     return "\n".join(L)
 
 
-def self_check_message(gaps: list[str]) -> str:
-    lines = "\n".join(f"- {g}" for g in gaps)
+def last_try_problem(audit: list[dict[str, Any]], focus: str) -> str:
+    """Why the previous round on the same item failed. At temperature 0 the same message gives the
+    same failure again, so the second try must be told what went wrong in the first."""
+    start = next((i for i in range(len(audit) - 1, -1, -1)
+                  if audit[i]["kind"] == "self_check" and audit[i]["focus"][:60] == focus[:60]), None)
+    if start is None:
+        return ""
+    round_log = audit[start + 1:]
+    stop = next((i for i, a in enumerate(round_log) if a["kind"] == "self_check"), len(round_log))
+    round_log = round_log[:stop]
+    why = []
+    for a in round_log:
+        if a["kind"] in ("validation_reject", "validation_giveup"):
+            why.append(a.get("problem", ""))
+        elif a["kind"] in ("briefing_rejected", "briefing_giveup"):
+            why += a["problems"]
+    if why:
+        return "지난번 시도가 반려된 이유(이번에는 처음부터 모두 지켜라): " + " / ".join(dict.fromkeys(w for w in why if w))[:900]
+    if "write_file" in focus:
+        return "지난번에는 자료만 읽고 write_file 을 호출하지 않아 아무것도 저장되지 않았다. 이번에는 읽은 뒤 반드시 write_file 을 호출하라."
+    return "지난번에는 필요한 도구를 호출하지 않고 끝냈다. 이번에는 위에 적힌 도구를 반드시 호출하라."
+
+
+def self_check_message(gaps: list[str], last_problem: str = "") -> str:
+    lines = "\n".join(f"- {g}" for g in gaps) + (f"\n{last_problem}" if last_problem else "")
     return (f"[자기 점검] 실행 기록을 확인해 보니 아직 끝나지 않은 일이 있다. 아래 한 가지만 지금 처리하라.\n{lines}\n"
             "설명만 하지 말고 도구를 실제로 호출하라. 이미 끝난 일은 다시 하지 않는다. 끝나면 한 문장으로 답한다.")
 
@@ -797,14 +849,15 @@ def run_scenario(
                 batch_ok: list[dict[str, Any]] = []
                 for action in intr.value.get("action_requests", []):
                     key = _bounce_key(action)
-                    if bounces.get(key, 0) >= MAX_BOUNCES:
+                    problem = validate_action(action, store, batch_ok)
+                    # the cap only stops proposals that are still wrong; a corrected one always goes through
+                    if problem and bounces.get(key, 0) >= MAX_BOUNCES:
                         decision = {"type": "reject", "message": (
                             f"[자동 검증 — 중단] 이 행동({key})은 이미 {MAX_BOUNCES}번 반려됐다. 이번 실행에서는 더 제안하지 말고, "
                             "관련 판단의 이유에 '자동 검증을 통과하지 못해 행동 보류, 사용자 확인 필요'를 남긴 뒤 다음 일로 넘어가라.")}
-                        store.audit("validation_giveup", tool=action["name"], args=action["args"], key=key)
+                        store.audit("validation_giveup", tool=action["name"], args=action["args"], key=key, problem=problem)
                         decisions.append(decision)
                         continue
-                    problem = validate_action(action, store, batch_ok)
                     if problem:
                         # never bother the user with an invalid proposal; bounce it back to the agent
                         bounces[key] = bounces.get(key, 0) + 1
@@ -846,6 +899,7 @@ def run_scenario(
             if gaps:
                 store.audit("self_check_unresolved", gaps=gaps)
             break
+        again = last_try_problem(store.read_audit(), todo)
         tries[todo[:60]] = tries.get(todo[:60], 0) + 1
         rounds = round_no
         store.audit("self_check", round=round_no, gaps=gaps, focus=todo)
@@ -853,7 +907,7 @@ def run_scenario(
         bounces.clear()
         config["configurable"] = {"thread_id": f"{run_id}-check{round_no}"}
         result = drive({"messages": [HumanMessage(
-            f"{base}\n\n[지금까지의 실행 기록]\n{record_summary(store)}\n\n{self_check_message([todo])}")]})
+            f"{base}\n\n[지금까지의 실행 기록]\n{record_summary(store)}\n\n{self_check_message([todo], again)}")]})
         log += result["messages"]
 
     # Fallback outside the model: a reason the user typed must not be lost just because the model forgot to save it.

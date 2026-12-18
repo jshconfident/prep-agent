@@ -346,9 +346,47 @@ def grounding_checks() -> dict[str, bool]:
         "mail: garbled word blocked": "미eting" in (with_pref(store, {"name": "send_email", "args": {
             **mail_ok["args"], "subject": "Re: 수요일 미eting 자료"}}) or ""),
         "decision: SKIP refused after an executed action": skip_after_action_refused(),
+        "decision: executed hand-over keeps ACT (s11)": skip_after_action_refused("PREP"),
         "audit: parallel writes stay intact": parallel_audit_ok(),
         "ground: real figure in a mail accepted (s9, send-ahead preference)": with_pref(store, mail_ok) is None,
         **recipient_checks(),
+        **citation_checks(),
+        **corrected_mail_checks(),
+    }
+
+
+def citation_checks() -> dict[str, bool]:
+    """s1 on 8a3fd3b: the interview facts were right but all labelled mail-103, so the page was
+    refused four times and lost. The label is fixed; an invented source or figure still is not."""
+    from prep_agent.grounding import correct_citations, guard_briefing
+    from prep_agent.runner import review_targets
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s1")
+    st = Store.load(RUNS / "_test_cite", sc["now"])
+    st.scope, st.scope_kind = review_targets(sc, st), "schedule"
+    tools = {t.name: t for g in build_tools(st, RUNS / "_test_workspace").values() for t in g}
+    for mid in ("mail-101", "mail-103"):
+        tools["read_email"].invoke({"email_id": mid})
+    for path in ("docs/candidate_doyoon_lee.md", "docs/metrics_2026Q4.md", "notes/2026-11-25_hanbit-vc.md"):
+        tools["read_doc"].invoke({"path": path})
+    draft = (ROOT / "tests" / "fixtures" / "mislabelled_briefing.md").read_text(encoding="utf-8")
+    refused, page = guard_briefing("evt-06", draft, st)
+    cand = "docs/candidate_doyoon_lee.md"
+    line = lambda t, part: next(x for x in t.splitlines() if part in x)  # noqa: E731
+    vc = ["mail-101", "notes/2026-11-25_hanbit-vc.md", "docs/metrics_2026Q4.md"]
+    right = "- NRR 113% (docs/metrics_2026Q4.md)"
+    asked, _ = correct_citations("## 상대가 요청/기대하는 것\n- 최근 3개월 MRR 추이와 순매출유지율(NRR) (docs/metrics_2026Q4.md)", vc, st)
+    invented = "- 성장률 15% (mail-101)\n- 매출 공개 (docs/indicators.md)"
+    return {
+        "cite: right facts with the wrong label are saved": refused is None and cand in line(page, "4배") and "mail-103" not in line(page, "4배"),
+        "cite: a correct label is kept": "mail-103" in line(page, "추상적"),
+        "cite: the facts themselves are untouched": page.replace("출처: " + cand, "").replace(cand, "").replace("메일: mail-103", "").replace("mail-103", "")
+            == draft.rstrip("\n").replace("메일: mail-103", "").replace("mail-103", ""),
+        "cite: already right line unchanged": correct_citations(right, vc, st) == (right, []),
+        "cite: request line gets the mail that asked": "mail-101" in asked,
+        "cite: invented figure or source is not given a label": correct_citations(invented, vc, st) == (invented, []),
     }
 
 
@@ -362,15 +400,41 @@ def with_pref(store, action):
         store.active_prefs = ""
 
 
-def skip_after_action_refused() -> bool:
+def corrected_mail_checks() -> dict[str, bool]:
+    """s9 on 8a3fd3b: three faults reported one by one used up the cap, then the corrected mail was dropped."""
+    import re
+
+    from prep_agent.runner import MAX_BOUNCES, last_try_problem
+
+    good = ("이정훈님, 요청하신 자료입니다. NRR은 113%이고 11월 MRR은 9,640만원입니다. SMB 이탈률은 3.8%입니다. "
+            "미팅에서 자세히 설명드리겠습니다.\n김서연")
+    bad = "이정훈님, MRR 5,200만 원입니다. [브리핑 문서 링크] docs/metrics_2026Q4.md\n서연 김"
+    mail = lambda body, subject="미팅 자료": ("send_email", {  # noqa: E731
+        "to": ["jh.lee@hanbitvc.example"], "subject": subject, "body": body, "in_reply_to": "mail-101"})
+    steps = [("read_email", {"email_id": "mail-101"}), ("read_doc", {"path": "docs/metrics_2026Q4.md"})]
+    steps += [mail(bad, "미eting 자료")] * MAX_BOUNCES + [mail(good)]
+    A.make_model = lambda: ScriptedModel(responses=[call(n, a, i) for i, (n, a) in enumerate(steps)] + [AIMessage("완료")] * 30)
+    audit = res_audit(run_scenario(load_scenario("s9"), approver=auto_approver, workspace=RUNS / "_test_ws_s9", fresh_workspace=True))
+    first = next((a["problem"] for a in audit if a["kind"] == "validation_reject"), "")
+    checks = [a for a in audit if a["kind"] == "self_check"]
+    again = next((c for i, c in enumerate(checks) if any(c["focus"] == d["focus"] for d in checks[:i])), None)
+    return {
+        "mail: all faults reported at once": all(x in first for x in ("미eting", "링크", "5,200만", "docs/metrics", "김서연")),
+        "mail: corrected mail passes after the cap": any(
+            a["kind"] == "action_executed" and re.search("113%", a["args"]["body"]) for a in audit if a.get("name") == "send_email"),
+        "self-check: second try is told why the first failed": again is not None and "지난번" in last_try_problem(audit, again["focus"]),
+    }
+
+
+def skip_after_action_refused(decision: str = "SKIP") -> bool:
     from prep_agent.store import Store
     from prep_agent.tools import build_tools
 
     sc = load_scenario("s10")
-    st = Store.load(RUNS / "_test_skip", sc["now"], overlay=sc.get("overlay"))
+    st = Store.load(RUNS / f"_test_skip_{decision}", sc["now"], overlay=sc.get("overlay"))
     st.scope, st.scope_kind = ["mail-102"], "email"
     rec = next(t for t in build_tools(st, RUNS / "_test_workspace")["decide"] if t.name == "record_decision")
-    args = {"target_id": "mail-102", "decision": "SKIP", "reason": "r", "evidence": ["mail-102"]}
+    args = {"target_id": "mail-102", "decision": decision, "reason": "r", "evidence": ["mail-102"]}
     before = rec.invoke(args)
     st.audit("approval", tool="update_calendar_event", args={"event_id": "evt-04"}, decision={"type": "approve"})
     return before.startswith("기록됨") and rec.invoke(args).startswith("기록 안 됨")
