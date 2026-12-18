@@ -23,6 +23,7 @@ FIGURE_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(%|％|억|만|천|원|달러|�
 NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 CHANGE_RE = re.compile(r"옮기|옮길|옮겨|변경|미루|미룰|연기|앞당|당겨|(?:시간|일정)\s*조정")
 MAX_WRITE_BOUNCES = 5
+MAX_STYLE_BOUNCES = 2  # wording only (nothing false on the page): two tries, then keep it and log what is weak
 MIN_DOC_SCORE = 15  # rare words shared with the event's mails and notes (sample data: unrelated <= 10.5, related >= 19)
 
 
@@ -163,12 +164,41 @@ def open_items(notes: list[str], store: Store) -> list[str]:
     return [f"{m.strip()} ({n})" for n in notes for m in re.findall(r"^\s*- \[ \]\s*(.+)$", store.read_doc(n) or "", re.M)]
 
 
+def short_recommendations(text: str) -> list[tuple[str, str]]:
+    """(what is to be decided, recommendation) where the recommendation is a single word such as '공유'."""
+    out = []
+    for ln in section_lines(text, "결정") or []:
+        if "추천:" in ln:
+            item, rec = ln.split("추천:", 1)
+            rec = re.sub(r"\([^)]*\)", "", rec).strip()
+            if len(rec.replace(" ", "")) < 5:
+                out.append((re.sub(r"^[-*\s]*(?:결정할 것\s*:)?|[→>\-\s]+$", "", item).strip(), rec))
+    return out
+
+
+def facts_for(item: str, sources: list[str], store: Store) -> str:
+    """The passage of the sources that answers `item`, quoted with its path ('' when nothing fits)."""
+    words = {w for w in _terms(item)}
+    best, quote = 1, ""
+    for src in sources:
+        for part in re.split(r"\n(?=#|\s*\n)", _source_text(src, store)):
+            hits = sum(1 for w in words if w in part.lower() or (len(w) >= 3 and w[:-1] in part.lower()))
+            lines = [ln.strip(" -#") for ln in part.splitlines() if ln.strip(" -#|")]
+            if hits > best and len(lines) > 1 and NUMBER_RE.search(" ".join(lines[1:])):
+                best, quote = hits, f"{' / '.join(lines)[:180]} ({src})"
+    return quote
+
+
 def has_real_sections(text: str) -> bool:
     """The two sections that make it more than a summary hold sourced content, not just headings."""
     risks = [ln for ln in section_lines(text, "리스크") or [] if not any(t in ln for t in TEMPLATE_LINES)]
     decisions = section_lines(text, "결정") or []
     return (any(citations(ln) or "리스크 없음" in ln for ln in risks)
-            and any("추천" in ln and citations(ln) for ln in decisions))
+            and any("추천" in ln and citations(ln) for ln in decisions) and not short_recommendations(text))
+
+
+SHORT_REC = "추천이 한 마디뿐이다"
+REPEATED = "여러 절에 같은 문장이 되풀이된다"
 
 
 def _thin_sections(text: str, rel: dict[str, list[str]], store: Store) -> list[str]:
@@ -181,10 +211,11 @@ def _thin_sections(text: str, rel: dict[str, list[str]], store: Store) -> list[s
                    + "상대가 요청하거나 기대하는 것과 실제 자료가 어긋나는 점을 숫자와 출처로 써라. 정말 없으면 '확인된 리스크 없음'이라고만 써라.")
     elif risks and not any(citations(r) or "리스크 없음" in r for r in risks):
         out.append("'⚠ 리스크·모순' 절에 출처가 하나도 없다. 줄마다 어느 자료에서 확인했는지 괄호로 붙여라.")
-    recs = [re.sub(r"\([^)]*\)", "", ln.split("추천:", 1)[1]).strip() for ln in section_lines(text, "결정") or [] if "추천:" in ln]
-    short = [r for r in recs if len(r.replace(" ", "")) < 5]
+    short = short_recommendations(text)
     if short:
-        out.append(f"추천이 '{short[0]}' 한 마디뿐이다. 무엇을 어떤 숫자나 내용으로 답할지 구체적으로 써라.")
+        facts = [(item, facts_for(item, rel["docs"], store) or facts_for(item, rel["notes"], store)) for item, _ in short]
+        out.append(f"{SHORT_REC}(예: '추천: {short[0][1]}'). 상대에게 할 답을 자료의 사실로 한 문장 써라. "
+                   + " ".join(f"'{item}' 에 쓸 사실: {fact}." for item, fact in facts if fact))
     figures = section_lines(text, "숫자")
     if figures is not None and any(NUMBER_RE.search(_source_text(d, store)) for d in rel["docs"]) \
             and not any(NUMBER_RE.search(DOC_CITE_RE.sub("", MAIL_CITE_RE.sub("", ln))) for ln in figures):
@@ -304,7 +335,7 @@ def briefing_problems(target: str, text: str, store: Store) -> list[str]:
     if ev:
         out += _thin_sections(text, rel, store)
     if repetitive(text):
-        out.append("여러 절에 같은 문장이 되풀이된다. 절마다 다른 내용을 써라: 리스크는 어긋나는 점, 결정은 선택지와 추천, 숫자는 실제 수치.")
+        out.append(REPEATED + ". 절마다 다른 내용을 써라: 리스크는 어긋나는 점, 결정은 선택지와 추천, 숫자는 실제 수치.")
     return out
 
 
@@ -340,6 +371,10 @@ def guard_briefing(target: str, text: str, store: Store) -> tuple[str | None, st
     before = [a for a in store.read_audit() if a["kind"] == "briefing_rejected" and a["target_id"] == target]
     digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
     stuck = len(before) >= 3 and before[-1].get("digest") == digest  # no progress even in a fresh conversation
+    style_only = all(p.startswith((SHORT_REC, REPEATED)) for p in problems)
+    style_tries = sum(1 for a in before if any(p.startswith((SHORT_REC, REPEATED)) for p in a["problems"]))
+    if style_only and style_tries >= MAX_STYLE_BOUNCES:
+        stuck = True
     if len(before) < MAX_WRITE_BOUNCES and not stuck:
         store.audit("briefing_rejected", target_id=target, problems=problems, digest=digest)
         if before and before[-1].get("digest") == digest:  # stuck: a later self-check round retries in a fresh conversation

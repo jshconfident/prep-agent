@@ -63,7 +63,7 @@ def write_daysheet(sc: dict[str, Any], store: Store, workspace: Path, targets: l
         status = "⚠ 자동 검증 실패로 보류" if eid in held else ""
         label = MARK.get(d["decision"], d["decision"]) if d else "❓ 판단 없음"
         reason = (d["reason"] if d else "").replace("|", "/").replace("\n", " ")
-        rows.append(f"| {when} | {ev['title']} | {label} | {reason[:90]} | {link} {status} |")
+        rows.append(f"| {when} | {ev['title']} | {label} | {reason if len(reason) <= 90 else reason[:89] + '…'} | {link} {status} |")
 
     approvals = [a for a in audit if a["kind"] == "approval"]
     L = [f"# 오늘 한 장 — {day}", "",

@@ -401,6 +401,20 @@ def with_pref(store, action):
         store.active_prefs = ""
 
 
+def style_cap_ok(st, page: str) -> bool:
+    """5ecac63: '추천: 공유' was refused five times with small edits in between (s0 took three times as long)."""
+    from prep_agent.grounding import guard_briefing, has_real_sections
+    from prep_agent.store import Store
+
+    s = Store.load(RUNS / "_test_style", "2026-12-16T08:00:00+09:00")
+    for a in st.read_audit():
+        if a["kind"] == "tool":
+            s.audit("tool", name=a["name"], args=a["args"])
+    weak = page.replace("추천: 원인은 온보딩 미완료라고 답한다", "추천: 설명")
+    got = [guard_briefing("evt-02", weak + f"- 메모 {i} (mail-101)\n", s) for i in range(3)]
+    return [g[0] is None for g in got] == [False, False, True] and not has_real_sections(got[2][1]) and has_real_sections(page)
+
+
 def real_content_checks() -> dict[str, bool]:
     """Found by reading the outputs of 11d8ed7, which scored 100%: pasted format wording in the risk
     section, 'SMB(10,000 미만)', a sentence of the sender sent back, a move to Friday shown as 10:00 → 10:00."""
@@ -428,6 +442,8 @@ def real_content_checks() -> dict[str, bool]:
     seg = "이정훈님, SMB({} 미만) 이탈률은 3.8%입니다."
     return {
         "content: pasted format wording refused, open promise named": "SMB 이탈 원인과 개선 계획 설명" in (refused or "") and "한 마디뿐" in refused,
+        "content: refusal quotes the fact to answer with": "3.8%" in refused and "1억 7,000만원" in refused,
+        "content: wording-only fault stops after two tries, page kept": style_cap_ok(st, filled),
         "content: same page with real risks saved": saved is None and "미팅 — 2026" in text and "자료끼리 맞지" not in text,
         "content: scorer tells the two apart": has_real_sections(text) and not has_real_sections(page),
         "content: run report cut off the page": "승인 결과" not in tidy(page + "\n### 승인 결과\n- 실행됨"),
