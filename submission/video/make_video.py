@@ -1,13 +1,13 @@
 """제출용 데모 영상을 실제 실행 기록으로 만든다.
 
 화면의 일정·메일·판단·수치는 모두 runs/ 와 평가 리포트에서 읽는다(손으로 적지 않는다).
-글꼴은 fonts/(OFL), 배경음은 아래 코드로 직접 합성한다. 음성은 speak_qwen.py(Qwen3-TTS)가 만들어
-voice/ 에 문장별로 둔다. 대본이 바뀐 문장만 새로 만든다.
+글꼴은 fonts/(OFL), 배경음은 아래 코드로 직접 합성한다. 음성은 voice/ 에 문장별로 둔다.
+--tts qwen 은 이 PC에서 만들고(speak_qwen.py), --tts edge 는 내레이션 문장을 Microsoft 온라인 서비스로 보낸다(speak_edge.py). 대본이 바뀐 문장만 새로 만든다.
 
     uv run --no-project --with playwright --with imageio-ffmpeg --with numpy \
         python submission/video/make_video.py reports/eval_<시각>.json
 
-    --tts-python P  음성이 없는 문장을 P(TTS 환경의 파이썬)로 만든다
+    --tts-python P  (qwen) 음성이 없는 문장을 P(TTS 환경의 파이썬)로 만든다
     --lines-only    음성이 없는 문장만 build/lines.json 으로 쓰고 끝낸다 (speak_qwen.py 입력)
     --draft         음성이 없는 문장은 길이를 어림해 무음으로 둔 초안을 만든다 (build/draft.mp4)
 """
@@ -18,6 +18,7 @@ import html
 import json
 import re
 import subprocess
+import sys
 import wave
 from datetime import datetime
 from pathlib import Path
@@ -181,7 +182,7 @@ def build_content(report, report_name, repo_url=""):
     sc.append((dict(cls="dark hero", chapter=None, foot=DISCLOSURE,
         body='<div class="team">팀 bonvoyage</div><h1>Prep</h1><div class="lead">하지 않을 일부터 고르는 회의 준비 에이전트</div><div class="three">'
         + "".join(f'<div class="card" {show(1, 0.1 + i * 2.1)}><b>{h}</b>{t}</div>' for i, (h, t) in enumerate(intro)) + "</div>"), [
-        ("Prep은 하지 않을 일부터 고르는 회의 준비 에이전트입니다.", "프렙은 하지 않을 일부터 고르는 회의 준비 에이전트입니다."),
+        ("Prep은 하지 않을 일부터 고르는 회의 준비 에이전트입니다.", "프렙은, 하지 않을 일부터 고르는, 회의 준비 에이전트입니다."),
         ("안 해도 될 일은 건드리지 않고, 틀린 제안은 먼저 막고, 거절한 이유는 규칙으로 지킵니다.", None),
         ("한 스타트업 대표의 하루로 보여드리겠습니다.", None),
     ]))
@@ -290,7 +291,7 @@ def build_content(report, report_name, repo_url=""):
         body=f'<div class="card">{tag("no", "no", "사용자가 거절, 보내지 않음")}<div class="meta">받는 사람 {e(no["args"]["to"][0])}<br>{e(no["args"]["subject"])}</div>{e(clip(no["args"]["body"], 112))}</div>'
         f'<div class="card" style="margin-top:28px;font-size:36px;font-weight:600" {show(1)}>{tag("ok", "ok", "규칙으로 저장")}“{e(no["decision"]["message"])}”</div>'), [
         ("이번에는 사용자가 고객 회신을 거절합니다. 고객 메일은 영업 담당이 보내게 해 달라고 합니다.", None),
-        ("메일은 나가지 않고, 이 이유가 규칙으로 저장됩니다.", None),
+        ("메일은 나가지 않고, 거절한 이유가 규칙으로 저장됩니다.", None),
     ]))
 
     # 다음 날: 왼쪽이 배우지 않은 대조군, 오른쪽이 배운 뒤
@@ -325,10 +326,6 @@ def build_content(report, report_name, repo_url=""):
     return sc
 
 
-def voice_file(text):
-    return VOICE / f"{hashlib.sha1(text.encode()).hexdigest()[:12]}.wav"
-
-
 def music(seconds, path):
     """잔잔한 화음 배경음을 직접 합성한다(-38 dBFS RMS로 목소리보다 약 16dB 작게, 외부 음원 없음)."""
     import numpy as np
@@ -357,13 +354,17 @@ def write_wav(path, pcm):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("report")
+    p.add_argument("--tts", choices=["qwen", "edge"], default="qwen")
     p.add_argument("--tts-python")
     p.add_argument("--lines-only", action="store_true")
     p.add_argument("--draft", action="store_true")
     p.add_argument("--repo-url", default="", help="마지막 장면에 넣을 공개 저장소 주소")
     args = p.parse_args()
     content = build_content(load_json(args.report), Path(args.report).name, args.repo_url)
-    BUILD.mkdir(exist_ok=True); VOICE.mkdir(exist_ok=True)
+    BUILD.mkdir(exist_ok=True)
+    voices = VOICE / args.tts
+    voices.mkdir(parents=True, exist_ok=True)
+    voice_file = lambda text: voices / f"{hashlib.sha1(text.encode()).hexdigest()[:12]}.wav"
     caps, said, owner = [], [], []
     for i, (_, lines) in enumerate(content):
         for cap, tts in lines:
@@ -371,8 +372,9 @@ def main():
     missing = [dict(name=voice_file(x).name, text=x) for x in said if not voice_file(x).exists()]
     if missing and not args.draft:
         (BUILD / "lines.json").write_text(json.dumps(missing, ensure_ascii=False, indent=1), encoding="utf-8")
-        if args.tts_python:
-            subprocess.run([args.tts_python, "-X", "utf8", str(HERE / "speak_qwen.py"), str(BUILD / "lines.json"), str(VOICE)], check=True)
+        speaker = sys.executable if args.tts == "edge" else args.tts_python
+        if speaker and not args.lines_only:
+            subprocess.run([speaker, "-X", "utf8", str(HERE / f"speak_{args.tts}.py"), str(BUILD / "lines.json"), str(voices)], check=True)
         elif not args.lines_only:
             raise SystemExit(f"음성이 없는 문장 {len(missing)}개. --tts-python 을 주거나 --draft 로 초안을 만들어라.")
     if args.lines_only:
