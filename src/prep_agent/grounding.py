@@ -278,6 +278,21 @@ def correct_citations(text: str, wanted: list[str], store: Store) -> tuple[str, 
     return "\n".join(out), fixed
 
 
+def reversed_series(text: str, store: Store) -> str | None:
+    """'9,640 → 8,950 → 8,200' for a table that runs 8,200, 8,950, 9,640: every figure is real, but
+    growth reads as decline."""
+    srcs = [_source_text(s, store) for s in read_sources(store)]
+    for chain in re.findall(r"[^\n→]*(?:→[^\n→]*){2,}", text):
+        nums = [m[-1] if i == 0 else m[0] for i, m in enumerate(NUMBER_RE.findall(p) for p in chain.split("→")) if m]
+        if len(nums) < 3 or len(set(nums)) < len(nums):
+            continue
+        for src in srcs:
+            at = [m.start() if (m := re.search(rf"(?<![\d,.]){re.escape(n)}(?![\d,])", src)) else -1 for n in nums]
+            if -1 not in at and at == sorted(at, reverse=True):
+                return " → ".join(nums)
+    return None
+
+
 def how_to_read(sources: list[str], store: Store) -> str:
     return ", ".join(f'read_email(email_id="{s}")' if store.get_email(s) else f'read_doc(path="{s}")' for s in sources)
 
@@ -322,6 +337,9 @@ def briefing_problems(target: str, text: str, store: Store) -> list[str]:
     figures = ungrounded_figures(text, store)
     if figures:
         out.append(f"읽은 자료 어디에도 없는 숫자: {', '.join(figures)}. 자료에 적힌 숫자를 그대로 옮기고, 없으면 지워라.")
+    backwards = reversed_series(text, store)
+    if backwards:
+        out.append(f"'{backwards}' 는 시간 순서가 거꾸로다. 자료처럼 오래된 것부터 적어라.")
     if not cited & set(wanted or [target]):
         out.append(f"출처가 없다. 각 줄 끝에 출처를 괄호로 붙여라({', '.join(wanted) or target}).")
     if ev:

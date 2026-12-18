@@ -19,7 +19,7 @@ from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
 from .daysheet import write_daysheet
-from .grounding import (CHANGE_RE, citations, clearly_about, how_to_read, move_requested, read_sources, recent_mails_about,
+from .grounding import (CHANGE_RE, citations, clearly_about, how_to_read, move_requested, read_sources, recent_mails_about, reversed_series,
                         related_sources, ungrounded_figures)
 from .store import ROOT, Store, event_keywords, is_briefing_for, mail_matches_event, parse_dt, prepare_workspace
 
@@ -152,6 +152,9 @@ def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, bod
     if blanks:
         out.append(f"채우지 않은 자리({', '.join(dict.fromkeys(blanks))})가 있다. 실제 내용을 적거나 그 줄을 빼라.")
     figures = ungrounded_figures(body, store)
+    backwards = reversed_series(body, store)
+    if backwards:
+        out.append(f"'{backwards}' 는 시간 순서가 거꾸로다. 늘어난 것이 줄어든 것처럼 읽힌다. 자료처럼 오래된 것부터 적어라.")
     if figures:
         out.append(f"본문의 숫자 {', '.join(figures)} 는 이번에 읽은 자료 어디에도 없다. 관련 문서를 search_docs·read_doc 로 읽고 "
                    "거기 적힌 숫자만 쓰거나, 숫자를 빼라.")
@@ -283,8 +286,22 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
                     f"원 메일의 발신자·수신자·참조({', '.join(sorted(thread))})만 넣는다.")
     body = str(args.get("body", ""))
     problems = _text_problems(to, orig, str(args.get("subject", "")), body, store)
-    change = _unmade_change(body, store, pending)
-    return " / ".join(problems + ([change] if change else [])) or None
+    for p in (_unmade_change(body, store, pending), _untold_time(recipients, body, store, pending)):
+        problems += [p] if p else []
+    return " / ".join(problems) or None
+
+
+def _untold_time(recipients: list[str], body: str, store: Store, pending: list[dict[str, Any]]) -> str | None:
+    """A meeting was just put on the calendar with this person; the mail must tell them when (s2)."""
+    made = [a["args"]["event"] for a in store.read_audit() if a["kind"] == "action_executed" and a["name"] == "create_calendar_event"]
+    made += [p["args"] for p in pending if p["name"] == "create_calendar_event"]
+    for ev in made:
+        people = " ".join(a.get("email", "") if isinstance(a, dict) else a for a in ev.get("attendees") or []).lower()
+        start = parse_dt(ev["start"])
+        if any(a in people for a in recipients) and not _hours_in(body) & {start.hour, start.hour % 12 or 12}:
+            return (f"이번 실행에서 {start.month}월 {start.day}일 {start:%H:%M} 일정을 만들었는데 본문에 그 시간이 없다. "
+                    f"상대에게 가능한 시간을 되묻지 말고 {start.month}월 {start.day}일 {start:%H:%M}을 제안하라.")
+    return None
 
 
 def _unmade_change(body: str, store: Store, pending: list[dict[str, Any]]) -> str | None:

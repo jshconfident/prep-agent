@@ -448,6 +448,24 @@ def learned_rule_checks() -> dict[str, bool]:
     }
 
 
+def told_time_checks(s2, send) -> dict[str, bool]:
+    """s2 on eada8dd put a call at 15:00 on the calendar, then asked the investor when they were free;
+    s9 listed the MRR backwards, so growth read as decline."""
+    from prep_agent.grounding import reversed_series
+
+    s2.audit("action_executed", name="create_calendar_event", args=s2.create_event(
+        "통화", "2026-12-17T15:00:00+09:00", "2026-12-17T15:30:00+09:00", ["jh.lee@hanbitvc.example"], ""))
+    s2.audit("tool", name="read_doc", args={"path": "docs/metrics_2026Q4.md"})
+    return {
+        "mail: time of the new meeting must be told": "15:00" in send(body="이정훈님, 편하신 시간을 알려주세요."),
+        "mail: 'pm 3' counts as 15:00": send(body="이정훈님, 내일 오후 3시에 통화 가능합니다.") == "",
+        "mail: series in reverse order blocked": "거꾸로" in send(
+            body="이정훈님, 오후 3시에 뵙겠습니다. MRR 9,640만원 → 8,950만원 → 8,200만원입니다."),
+        "series: right order passes": reversed_series("MRR은 9월 8,200만원 → 10월 8,950만원 → 11월 9,640만원", s2) is None
+            and reversed_series("NRR 108% → 111% → 113%", s2) is None,
+    }
+
+
 def mail_shape_checks() -> dict[str, bool]:
     from prep_agent.runner import review_targets, validate_action
     from prep_agent.store import Store
@@ -467,6 +485,7 @@ def mail_shape_checks() -> dict[str, bool]:
     return {
         "shape: cc that is not a list is explained, not a crash (s2)": all("리스트" in bad(cc=c) for c in ({"a": 1}, "x@y.example", [{"email": "x"}])),
         "shape: proper mail passes": bad(cc=[]) == "",
+        **told_time_checks(s2, bad),
         "mail: 'tomorrow' for a meeting moved today blocked": "오늘" in qbr("정유나님, 내일 16시로 조정하겠습니다."),
         "mail: outsider addressed as '씨' blocked": "정유나님" in qbr("정유나 씨, 오늘 16시로 조정하겠습니다."),
         "mail: right day and address pass": qbr("정유나님, 오늘 16시로 조정하겠습니다.") == "",
