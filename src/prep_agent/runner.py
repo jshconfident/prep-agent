@@ -915,6 +915,7 @@ def run_scenario(
     t0 = time.time()
     proposed: list[dict[str, Any]] = []
     bounces: dict[str, int] = {}
+    cut_replies: set[str | None] = set()
 
     def drive(payload: Any) -> Any:
         """Invoke until the agent stops, answering every approval interrupt.
@@ -927,6 +928,10 @@ def run_scenario(
                 emit("run_aborted", None)
                 state = agent.get_state(config).values
                 return {"messages": state.get("messages", []), "aborted": True}
+            for m in result.get("messages", []):
+                if (getattr(m, "response_metadata", None) or {}).get("done_reason") == "length" and m.id not in cut_replies:
+                    cut_replies.add(m.id)
+                    store.audit("reply_cut", reason="한 번의 응답이 길이 상한에 걸려 중단됨(반복 생성). 남은 일은 자기 점검이 새 대화에서 이어간다")
             interrupts = result.get("__interrupt__") or []
             if not interrupts:
                 return result

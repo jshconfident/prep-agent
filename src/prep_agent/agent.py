@@ -77,6 +77,10 @@ def make_model():
     if name.startswith("ollama:"):
         # system prompt + tool schemas alone are ~9k tokens; a full run grows past 16k
         kwargs["num_ctx"] = int(os.getenv("PREP_NUM_CTX", "32768"))
+        # One reply once ran past 15,000 tokens in a repetition loop and blocked the run for 16 minutes.
+        # The longest useful reply in 1,684 calls was 1,213 tokens; a cut reply is picked up by the self-check.
+        kwargs["num_predict"] = int(os.getenv("PREP_NUM_PREDICT", "2048"))
+        kwargs["client_kwargs"] = {"timeout": float(os.getenv("PREP_TIMEOUT", "600"))}
         kwargs["temperature"] = 0
         kwargs["reasoning"] = os.getenv("PREP_REASONING", "false").lower() == "true"
         if os.getenv("OLLAMA_HOST"):

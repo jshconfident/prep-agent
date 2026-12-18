@@ -28,6 +28,8 @@ os.environ["PREP_RUNS_DIR"] = str(RUNS)
 atexit.register(shutil.rmtree, RUNS, ignore_errors=True)
 
 import prep_agent.agent as A  # noqa: E402
+
+REAL_MAKE_MODEL = A.make_model
 from prep_agent.evaluate import score  # noqa: E402
 from prep_agent.runner import auto_approver, load_scenario, run_scenario  # noqa: E402
 
@@ -354,6 +356,7 @@ def grounding_checks() -> dict[str, bool]:
         **corrected_mail_checks(),
         **real_content_checks(),
         **learned_rule_checks(),
+        **runaway_reply_checks(),
         **routine_meeting_checks(),
         **mail_shape_checks(),
     }
@@ -463,6 +466,20 @@ def told_time_checks(s2, send) -> dict[str, bool]:
             body="이정훈님, 오후 3시에 뵙겠습니다. MRR 9,640만원 → 8,950만원 → 8,200만원입니다."),
         "series: right order passes": reversed_series("MRR은 9월 8,200만원 → 10월 8,950만원 → 11월 9,640만원", s2) is None
             and reversed_series("NRR 108% → 111% → 113%", s2) is None,
+    }
+
+
+def runaway_reply_checks() -> dict[str, bool]:
+    """s10 on dc78053: one reply looped past 15,000 tokens and blocked the evaluation."""
+    cut = AIMessage("반복 " * 20, response_metadata={"done_reason": "length"}, id="cut-1")
+    after = [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S11)]
+    A.make_model = lambda: ScriptedModel(responses=[cut, *after] + [AIMessage("완료")] * 9)
+    res = run_scenario(load_scenario("s11c"), approver=auto_approver, workspace=RUNS / "_test_ws_cut", fresh_workspace=True)
+    audit = res_audit(res)
+    return {
+        "runaway: cut reply is logged once": sum(a["kind"] == "reply_cut" for a in audit) == 1,
+        "runaway: self-check carries on after it": any(a["kind"] == "decision" for a in audit) and audit[-1]["kind"] == "run_end",
+        "runaway: length cap and timeout are set": REAL_MAKE_MODEL().num_predict == 2048,
     }
 
 
