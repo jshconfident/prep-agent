@@ -18,6 +18,7 @@
 2. `status` 로 확인, 중간중간 `pull`. 끝나면 **반드시 `stop`**(켜 두면 사용량이 계속 나감).
 3. `uv run python scripts/eval_resume.py merge reports/eval_20261218-225631.json colab_results/prep_eval/round_2.json colab_results/prep_eval/round_3.json`
 4. 시간은 PC와 Colab을 섞어 평균 내지 않는다. CLI가 안 되면 `notebooks/colab_eval.ipynb`를 브라우저에서.
+   - 2026-12-18 CPU 세션에서 설치·코드 업로드·조건 확인·상태·내려받기·반납까지 확인함(약 2분, 세션 반납 완료). T4 할당과 Colab에서의 실제 평가, 끊긴 뒤 이어 돌기는 아직 안 해 봄(이어 돌기는 PC에서 흉내 낸 실행으로만 확인).
 5. 이어서 아래 22:15 항목의 "다음" 3번부터 (7번 영상은 사용자 녹화 대신 위 스크립트로 만든다).
 
 ---
