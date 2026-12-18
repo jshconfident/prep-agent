@@ -291,7 +291,7 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
                     f"원 메일의 발신자·수신자·참조({', '.join(sorted(thread))})만 넣는다.")
     body = str(args.get("body", ""))
     problems = _text_problems(to, orig, str(args.get("subject", "")), body, store)
-    for p in (_unmade_change(body, store, pending), _untold_time(recipients, body, store, pending)):
+    for p in (_unmade_change(body, store, pending, str(args.get("subject", ""))), _untold_time(recipients, body, store, pending)):
         problems += [p] if p else []
     return " / ".join(problems) or None
 
@@ -309,7 +309,7 @@ def _untold_time(recipients: list[str], body: str, store: Store, pending: list[d
     return None
 
 
-def _unmade_change(body: str, store: Store, pending: list[dict[str, Any]]) -> str | None:
+def _unmade_change(body: str, store: Store, pending: list[dict[str, Any]], subject: str = "") -> str | None:
     """The mail states a calendar change as done: it must match one that was really made."""
     if CONFIRMED_CHANGE_RE.search(body):
         done = [a["args"] for a in store.read_audit()
@@ -323,10 +323,13 @@ def _unmade_change(body: str, store: Store, pending: list[dict[str, Any]]) -> st
             s = (d.get("after") or {}).get("start") or d.get("new_start") or d.get("start") or (d.get("event") or {}).get("start")
             if s:
                 starts.add(parse_dt(s).hour)
-        mentioned = _hours_in(body)
+        mentioned = _hours_in(body) or _hours_in(subject)
         if mentioned and starts and not mentioned & starts:
             return (f"본문에 확정으로 적은 시간({', '.join(f'{h}시' for h in sorted(mentioned))})이 실제로 바꾼 시간"
                     f"({', '.join(f'{h}시' for h in sorted(starts))})과 다르다.")
+        titled = _hours_in(subject)
+        if titled and starts and not titled & starts:
+            return f"제목의 시간({', '.join(f'{h}시' for h in sorted(titled))})이 실제로 바꾼 시간과 다르다. 제목도 고쳐라."
     return None
 
 
@@ -362,7 +365,8 @@ def _duplicate_meeting(args: dict[str, Any], store: Store) -> dict[str, Any] | N
     except (TypeError, ValueError):
         day = None
     for e in store.calendar:
-        if day is not None and parse_dt(e["start"]).date() != day:
+        # another day is a follow-up meeting, unless a mail asked to move this one: then it is the same meeting twice
+        if day is not None and parse_dt(e["start"]).date() != day and not move_requested(e, store):
             continue
         same_people = external & {a["email"].lower() for a in e.get("attendees", []) if a.get("email")}
         if same_people or any(w in title for w in event_keywords(e, own)):

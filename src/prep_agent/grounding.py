@@ -278,6 +278,20 @@ def correct_citations(text: str, wanted: list[str], store: Store) -> tuple[str, 
     return "\n".join(out), fixed
 
 
+def misattributed_lines(text: str, store: Store) -> list[str]:
+    """Lines that share not one word with the source they cite, e.g. the investor's request put down to the
+    customer's mail. (In 174 cited lines of real runs, 6 had no word in common and all 6 were wrong.)"""
+    out = []
+    for line in text.splitlines():
+        cited = [c for c in citations(line) if _source_text(c, store)]
+        if line.startswith("#") or not cited:
+            continue
+        sup = [_support(line, c, store) for c in cited]
+        if sup[0][2] >= 5 and not any(hits for _, hits, _ in sup):
+            out.append(line.strip())
+    return out
+
+
 def reversed_series(text: str, store: Store) -> str | None:
     """'9,640 → 8,950 → 8,200' for a table that runs 8,200, 8,950, 9,640: every figure is real, but
     growth reads as decline."""
@@ -337,6 +351,9 @@ def briefing_problems(target: str, text: str, store: Store) -> list[str]:
     figures = ungrounded_figures(text, store)
     if figures:
         out.append(f"읽은 자료 어디에도 없는 숫자: {', '.join(figures)}. 자료에 적힌 숫자를 그대로 옮기고, 없으면 지워라.")
+    wrong = misattributed_lines(text, store)
+    if wrong:
+        out.append(f"인용한 자료에 없는 내용이다: {' / '.join(w[:70] for w in wrong[:3])}. 다른 회의의 내용이면 지우고, 맞는 내용이면 실제 자료로 출처를 고쳐라.")
     backwards = reversed_series(text, store)
     if backwards:
         out.append(f"'{backwards}' 는 시간 순서가 거꾸로다. 자료처럼 오래된 것부터 적어라.")
@@ -367,6 +384,7 @@ def keep_grounded_lines(text: str, store: Store) -> tuple[str, int]:
     read = read_sources(store)
     for line in text.splitlines():
         bad = (fake_citations(line, store) or ungrounded_figures(line, store)
+               or misattributed_lines(line, store)
                or any(c not in read and store.get_event(c) is None for c in citations(line)))
         if bad and not line.lstrip().startswith("#"):
             dropped += 1

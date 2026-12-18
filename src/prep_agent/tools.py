@@ -199,6 +199,9 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
             if done:  # an action was approved for this mail; the decision must match the record
                 problem = (f"{store.label(target_id)} 때문에 이번 실행에서 이미 행동했다({', '.join(done)}). 일부 제안이 거절됐어도 판단은 ACT 다. "
                            "판단을 바꾸지 말고 여기서 마쳐라.")
+        if not problem and re.search(r"저장(?:이|에|을)? ?(?:실패|거부|안 됨)|자동 검증|반려|write_file|다음 단계로 넘어", reason):
+            problem = ("판단 이유에는 도구나 저장 과정이 아니라 사용자가 읽을 이유를 쓴다: 누가 무엇을 요청했는지, 이 일정에 왜 준비나 "
+                       "행동이 필요한지(또는 필요 없는지) 한 문장으로 다시 기록하라.")
         routine = store.get_event(target_id)
         if not problem and decision != "SKIP" and routine and routine.get("recurring") and target_id not in store.knock_on:
             own_dom = "@" + (store.own_email or "@").split("@")[-1]

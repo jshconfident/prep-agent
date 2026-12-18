@@ -52,6 +52,11 @@ class WorkspaceBackend(FilesystemBackend):
                 problem, content = guard_briefing(m.group(1), content, self.store)
             if problem:
                 return WriteResult(error=problem)
+        elif self.store is not None and self.store.scope is not None and "/outputs/" in "/" + file_path.replace("\\", "/"):
+            # any other name would go around the grounding check (a page of invented figures once did)
+            ids = ", ".join(f"{i}_briefing.md" for i in self.store.scope)
+            return WriteResult(error=f"저장 안 됨. /outputs 에는 브리핑만 저장하고 파일 이름은 대상 id 로 시작한다: {ids}. "
+                                     "메일 초안은 파일로 쓰지 말고 send_email 로 제안하라.")
         return super().write(file_path, content)
 
     def _resolve_path(self, key: str) -> Path:

@@ -357,6 +357,7 @@ def grounding_checks() -> dict[str, bool]:
         **real_content_checks(),
         **learned_rule_checks(),
         **runaway_reply_checks(),
+        **leftover_checks(),
         **routine_meeting_checks(),
         **mail_shape_checks(),
     }
@@ -509,6 +510,48 @@ def runaway_reply_checks() -> dict[str, bool]:
         "runaway: cut reply is logged once": sum(a["kind"] == "reply_cut" for a in audit) == 1,
         "runaway: self-check carries on after it": any(a["kind"] == "decision" for a in audit) and audit[-1]["kind"] == "run_end",
         "runaway: length cap and timeout are set": REAL_MAKE_MODEL().num_predict == 2048,
+    }
+
+
+def leftover_checks() -> dict[str, bool]:
+    """Found by reading the outputs of b39a992 (23/23 decisions, yet these were in the files)."""
+    from prep_agent.agent import WorkspaceBackend
+    from prep_agent.grounding import misattributed_lines
+    from prep_agent.runner import review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s5")
+    s5 = Store.load(RUNS / "_test_left5", sc["now"], overlay=sc["overlay"])
+    s5.scope, s5.scope_kind = review_targets(sc, s5), "schedule"
+    twice = lambda day, title="한빛벤처스 시리즈A 후속 미팅": validate_action({"name": "create_calendar_event", "args": {  # noqa: E731
+        "title": title, "start": f"2026-12-{day}T10:00:00+09:00", "end": f"2026-12-{day}T11:00:00+09:00",
+        "attendees": ["jh.lee@hanbitvc.example"]}}, s5) or ""
+    sc1 = load_scenario("s1")
+    s1 = Store.load(RUNS / "_test_left1", sc1["now"])
+    s1.scope, s1.scope_kind = review_targets(sc1, s1), "schedule"
+    plain = validate_action({"name": "create_calendar_event", "args": {
+        "title": "한빛벤처스 텀시트 논의", "start": "2026-12-18T10:00:00+09:00", "end": "2026-12-18T11:00:00+09:00",
+        "attendees": ["jh.lee@hanbitvc.example"]}}, s1)
+    ws = RUNS / "_test_ws_left"
+    ws.mkdir(parents=True, exist_ok=True)
+    backend = WorkspaceBackend(root_dir=ws, virtual_mode=True)
+    backend.store = s1
+    stray = backend.write("/outputs/2026-12-16/greenmart_qbr_briefing.md", "# QBR\n- 매출 성장률 15%").error or ""
+    decide = next(t for t in build_tools(s1, ws)["decide"] if t.name == "record_decision")
+    s1.audit("tool", name="list_recent_emails", args={"hours": 72})
+    s1.audit("tool", name="read_email", args={"email_id": "mail-103"})
+    why = lambda r: decide.invoke({"target_id": "evt-06", "decision": "PREP", "reason": r, "evidence": ["mail-103"]})  # noqa: E731
+    return {
+        "left: meeting asked to move is not created a second time (s5)": "중복" in twice(18),
+        "left: a follow-up on another day still may be created": plain is None,
+        "left: page under another name cannot skip the check (s11c)": "evt-04_briefing.md" in stray
+            and not (ws / "outputs" / "2026-12-16" / "greenmart_qbr_briefing.md").exists(),
+        "left: investor's request under the customer's mail refused (s1)": len(misattributed_lines(
+            "- 2027년 상반기 채용 계획 및 번레이트 자료 요청 (mail-106)", s1)) == 1
+            and misattributed_lines("- 2027년 상반기 채용 계획 및 번레이트 자료 요청 (mail-101)", s1) == [],
+        "left: reason is about the meeting, not the tools (s4)": why("저장이 실패했습니다. 다음 단계로 넘어갑니다.").startswith("기록 안 됨")
+            and why("2차 인터뷰 자료가 공유되어 질문 준비가 필요함").startswith("기록됨"),
     }
 
 
