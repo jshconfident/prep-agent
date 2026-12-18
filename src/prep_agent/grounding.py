@@ -218,7 +218,7 @@ def _thin_sections(text: str, rel: dict[str, list[str]], store: Store) -> list[s
                    + " ".join(f"'{item}' 에 쓸 사실: {fact}." for item, fact in facts if fact))
     figures = section_lines(text, "숫자")
     if figures is not None and any(NUMBER_RE.search(_source_text(d, store)) for d in rel["docs"]) \
-            and not any(NUMBER_RE.search(DOC_CITE_RE.sub("", MAIL_CITE_RE.sub("", ln))) for ln in figures):
+            and not any(NUMBER_RE.search(re.sub(r"\d+차", "", DOC_CITE_RE.sub("", MAIL_CITE_RE.sub("", ln)))) for ln in figures):
         out.append(f"'숫자·자료' 절에 숫자가 없다. {rel['docs'][0]} 에 적힌 수치를 그대로 옮겨라.")
     return out
 
@@ -240,6 +240,10 @@ def correct_citations(text: str, wanted: list[str], store: Store) -> tuple[str, 
     and an invented source is left alone so that it is still refused."""
     read = read_sources(store)
     srcs = [w for w in wanted if w in read]
+    for cut in fake_citations(text, store):  # a source cut short while writing: 'mail-10', '18.md'
+        whole = [w for w in srcs if (w.startswith(cut) and len(cut) >= 7) or (cut.endswith(".md") and w.endswith(cut))]
+        if len(whole) == 1:
+            text = re.sub(rf"(?<![\w./\-]){re.escape(cut)}(?![\w])", whole[0], text)
     out, fixed, section = [], [], ""
     for line in text.splitlines():
         if line.lstrip().startswith("#"):

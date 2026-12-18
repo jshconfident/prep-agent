@@ -401,6 +401,23 @@ def with_pref(store, action):
         store.active_prefs = ""
 
 
+def act_without_action_found() -> bool:
+    """s1 on e9bad6b: the interview stayed ACT although nothing was to be sent or moved."""
+    import time as _t
+
+    from prep_agent.runner import completion_gaps, review_targets
+    from prep_agent.store import Store
+
+    sc = load_scenario("s1")
+    s = Store.load(RUNS / "_test_act", sc["now"])
+    s.scope, s.scope_kind = review_targets(sc, s), "schedule"
+    for t, d in (("evt-04", "ACT"), ("evt-05", "ACT"), ("evt-06", "ACT")):
+        s.audit("decision", target_id=t, decision=d, reason="r", evidence=[])
+    done = [{"name": "update_calendar_event", "args": {"event_id": e}} for e in ("evt-04", "evt-05")]
+    asked = [g for g in completion_gaps(sc, s, RUNS / "_test_workspace", _t.time(), done, "") if "제안한 외부 행동이 없고" in g]
+    return len(asked) == 1 and "evt-06" in asked[0]
+
+
 def style_cap_ok(st, page: str) -> bool:
     """5ecac63: '추천: 공유' was refused five times with small edits in between (s0 took three times as long)."""
     from prep_agent.grounding import guard_briefing, has_real_sections
@@ -419,7 +436,7 @@ def real_content_checks() -> dict[str, bool]:
     """Found by reading the outputs of 11d8ed7, which scored 100%: pasted format wording in the risk
     section, 'SMB(10,000 미만)', a sentence of the sender sent back, a move to Friday shown as 10:00 → 10:00."""
     from prep_agent.daysheet import _moved
-    from prep_agent.grounding import briefing_problems, guard_briefing, has_real_sections, tidy
+    from prep_agent.grounding import briefing_problems, correct_citations, guard_briefing, has_real_sections, tidy
     from prep_agent.runner import review_targets, validate_action
     from prep_agent.store import Store
     from prep_agent.tools import build_tools
@@ -451,6 +468,9 @@ def real_content_checks() -> dict[str, bool]:
         "content: sender's own sentence not sent back": "되돌려" in mail("이정훈님, NRR은 113%입니다. 미팅 때 보여주셔도 괜찮습니다."),
         "content: briefing with no figure in its figures section refused": any("숫자가 없다" in x for x in briefing_problems(
             "evt-02", text.split("## 숫자")[0] + "## 숫자·자료\n- 지표 문서 내용 (docs/metrics_2026Q4.md)\n", st)),
+        "cite: source cut short is completed, unknown one is not": correct_citations("- NRR 113% (mail-10, docs/none.md)", [
+            "mail-101", "docs/metrics_2026Q4.md"], st)[0] == "- NRR 113% (mail-101, docs/none.md)",
+        "self-check: ACT without any action is questioned": act_without_action_found(),
         "daysheet: move to another day shows the date": _moved({"start": "2026-12-16T10:00:00+09:00"}, {
             "start": "2026-12-18T10:00:00+09:00"}) == ("12/16 10:00", "12/18 10:00"),
     }

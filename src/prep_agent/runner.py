@@ -524,6 +524,14 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                     + _pending_requests_hint([t for t, d in decided.items() if d != "SKIP"], store)
                     + "조건에 맞으면 브리핑보다 먼저 이 행동을 도구로 제안하고, 그 대상의 판단을 ACT 로 기록하라. 맞는 대상이 없으면 그대로 둔다.")
     acted_on = {p["args"].get("event_id") for p in proposed if p["name"] == "update_calendar_event"}
+    answered = {p["args"].get("in_reply_to") for p in proposed if p["name"] == "send_email"}
+    mailed = {str(a).lower() for p in proposed if p["name"] == "send_email" for a in p["args"].get("to") or []}
+    for t in [t for t, d in decided.items() if d == "ACT" and proposed and t not in acted_on and store.get_event(t)]:
+        about = recent_mails_about(store.get_event(t), store)
+        if not any(m["id"] in answered or m["from"]["email"].lower() in mailed for m in about) and not _outside_mails(
+                store.get_event(t), store) and not any(a["kind"] == "validation_giveup" for a in audit):
+            gaps.append(f"{lab([t])} 을 ACT 로 기록했지만 이 일정에는 제안한 외부 행동이 없고, 답을 기다리는 외부 메일도 없다. 회의에 들고 들어갈 "
+                        "준비만 필요하면 판단을 PREP 으로 다시 기록하라.")
     inconsistent = [t for t in acted_on if t in decided and decided[t] != "ACT"]
     if inconsistent:
         others = [i for i in acted_on if i not in inconsistent]
@@ -642,7 +650,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
 
 GAP_PRIORITY = ("메일을 하나도", "판단(record_decision)이 없는", "이번 검토 대상은", "같은 건에 이미", "시간 변경을 요청했는데",
                 "사용자가 바꾼 선호가", "회신이나 전달 제안이 없다", "회의에서 다룰 내용이다", "외부 행동 도구 호출이 없다", "PREP 으로만 두면", "바뀐 시간",
-                "외부 행동을 제안했는데", "선호로 저장하지", "브리핑 파일이 실제로 없는")
+                "외부 행동을 제안했는데", "제안한 외부 행동이 없고", "선호로 저장하지", "브리핑 파일이 실제로 없는")
 
 
 DEFAULT_REJECT_MESSAGES = {"사용자가 거절함", ""}
