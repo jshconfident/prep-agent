@@ -9,6 +9,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,6 +19,8 @@ from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
 from .daysheet import write_daysheet
+from .grounding import (CHANGE_RE, clearly_about, how_to_read, move_requested, read_sources, recent_mails_about,
+                        related_sources, ungrounded_figures)
 from .store import ROOT, Store, event_keywords, is_briefing_for, mail_matches_event, parse_dt, prepare_workspace
 
 # approver(action_request, store) -> decision dict {"type": "approve"|"edit"|"reject", ...}
@@ -50,7 +53,8 @@ def trigger_message(sc: dict[str, Any]) -> str:
     raise ValueError(f"unknown trigger type {t['type']}")
 
 
-MAX_SELF_CHECKS = 3
+MAX_SELF_CHECKS = 12  # rounds; each round is a fresh conversation about one open item
+MAX_TRIES_PER_GAP = 2
 EMAIL_TOOLS = {"list_recent_emails", "search_emails", "read_email"}
 
 
@@ -58,7 +62,6 @@ MAX_BOUNCES = 3  # same (tool, target) bounced this many times -> tell the agent
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 # body states a calendar change as already done ("변경하였습니다", "옮겼습니다" ...)
 CONFIRMED_CHANGE_RE = re.compile(r"(변경|조정|이동|반영)\s*(하였|했|되었|됐|해\s*드렸|완료)|옮겼")
-CITE_RE = re.compile(r"\b(?:mail|sent)-\d+\b|\b(?:docs|notes)/[\w.\-]+\.md\b")
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2})|(\d{1,2})\s*시")
 
 
@@ -81,6 +84,47 @@ def _hours_in(text: str) -> set[int]:
     return {int(m.group(1) or m.group(3)) for m in TIME_RE.finditer(text)}
 
 
+def _thread_subject(subject: str) -> str:
+    return re.sub(r"^(?:\s*(?:re|fw|fwd)\s*:\s*)+", "", subject.strip(), flags=re.I).strip()
+
+
+def _people(store: Store) -> dict[str, str]:
+    """address -> name, from the calendar and the mailbox"""
+    out = {a["email"].lower(): a.get("name", "") for e in store.calendar for a in e.get("attendees", []) if a.get("email")}
+    out.update({m["from"]["email"].lower(): m["from"].get("name", "") for m in store.inbox + store.sent})
+    return out
+
+
+def _reply_to(mail: dict[str, Any], store: Store) -> str:
+    """The exact recipients of a reply-all, as tool arguments."""
+    own = (store.own_email or "").lower()
+    cc = [a for a in mail.get("to", []) + mail.get("cc", []) if a.lower() not in (own, mail["from"]["email"].lower())]
+    return f'to=["{mail["from"]["email"]}"], cc={json.dumps(cc)}, in_reply_to="{mail["id"]}"'
+
+
+def _recipient_problem(to: list[str], orig: dict[str, Any] | None, body: str, store: Store) -> str | None:
+    own = (store.own_email or "").lower()
+    want = {a.strip().lower() for a in to}
+    hint = f" 회신이면 {_reply_to(orig, store)} 로 보낸다." if orig else " 요청한 메일의 발신자에게 in_reply_to 와 함께 보낸다."
+    if own in want:
+        return "받는 사람(to)이 사용자 본인이다." + hint
+    own_dom = "@" + own.split("@")[-1]
+    if orig and not orig["from"]["email"].lower().endswith(own_dom):
+        if orig["from"]["email"].lower() not in want and not all(a.endswith(own_dom) for a in want):
+            return f"{store.label(orig['id'])} 에 대한 회신인데 원 발신자가 받는 사람에 없다." + hint
+    if re.search(r"첨부", body):
+        return "이 도구는 파일을 첨부할 수 없다. '첨부'라고 쓰지 말고 필요한 내용(숫자·사실)을 본문에 직접 적어라."
+    # the greeting must address the person it goes to (a hand-over to a colleague is not a letter to the customer)
+    names = _people(store)
+    opening = body.strip()[:25]
+    called = {n for a, n in names.items() if len(n) >= 3 and (n in opening or n[1:] + "님" in opening) and a != own}
+    mine = {names.get(a, "") for a in want}
+    if called and not called & mine:
+        return (f"받는 사람은 {', '.join(n for n in mine if n) or ', '.join(want)} 인데 본문이 {', '.join(called)} 에게 쓴 글이다. "
+                "받는 사람의 이름으로 시작하고, 담당자에게 넘기는 메일이면 누가 무엇을 언제까지 요청했는지 설명하고 대신 답해 달라고 써라.")
+    return None
+
+
 def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, Any]]) -> str | None:
     to, cc = args.get("to"), args.get("cc") or []
     for field_name, value in (("to", to), ("cc", cc)):
@@ -90,6 +134,13 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
         return "수신자(to)가 비어 있다."
     # never send the same mail twice, never re-propose what the user just rejected
     want = {a.strip().lower() for a in to}
+    topic = _thread_subject(str(args.get("subject", "")))
+    for s in store.sent:  # mails sent before this run (the data), within the last day
+        if (topic and _thread_subject(s.get("subject", "")) == topic and want & {x.lower() for x in s.get("to", [])}
+                and timedelta(0) <= store.now - parse_dt(s["date"]) <= timedelta(hours=24)):
+            return (f"같은 건({s['subject']})에 이미 {s['id']} 로 답했다({s['date'][5:16]}, 본문: '{s['body'][:60]}…'). "
+                    "같은 요청이 다시 왔더라도 이미 처리된 일이면 다시 보내지 않는다(중복 개입). "
+                    f"판단을 SKIP(이유: 이미 처리됨, 근거 {s['id']})으로 기록하라.")
     for a in store.read_audit():
         if a["kind"] == "action_executed" and a["name"] == "send_email" \
                 and {x.lower() for x in a["args"].get("to", [])} == want:
@@ -100,14 +151,18 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
                 and isinstance(a["args"].get("to"), list) and {str(x).lower() for x in a["args"]["to"]} == want:
             return (f"사용자가 {', '.join(sorted(want))} 에게 보내는 메일을 이번 실행에서 이미 거절했다"
                     f"(이유: {a['decision'].get('message') or '없음'}). 같은 상대에게 다시 제안하지 말고, 거절 이유가 정한 방식을 따르라.")
+    orig = store.get_email(args["in_reply_to"]) if args.get("in_reply_to") else None
     recipients = [a.strip().lower() for a in to + cc]
     bad = [a for a in recipients if not EMAIL_RE.match(a)]
     if bad:
         return f"이메일 주소 형식이 아니다: {', '.join(bad)}."
     unknown = [a for a in recipients if a not in _known_addresses(store)]
     if unknown:
-        return f"{', '.join(unknown)} 는 메일함·캘린더 어디에도 없는 주소다. 실제 주고받은 주소만 쓴다."
-    orig = store.get_email(args["in_reply_to"]) if args.get("in_reply_to") else None
+        return (f"{', '.join(unknown)} 는 메일함·캘린더 어디에도 없는 주소다."
+                + (f" 회신이면 {_reply_to(orig, store)} 로 보낸다." if orig else " 실제 주고받은 주소만 쓴다."))
+    wrong = _recipient_problem(to, orig, str(args.get("body", "")), store)
+    if wrong:
+        return wrong
     if orig is not None:
         own = _own_domain(store)
         thread = {orig["from"]["email"].lower(), *(a.lower() for a in orig.get("to", []) + orig.get("cc", []))}
@@ -116,6 +171,10 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
             return (f"{args['in_reply_to']} 회신에 원 메일 참여자가 아닌 외부 주소 {', '.join(outsiders)} 가 들어 있다(정보 유출 위험). "
                     f"원 메일의 발신자·수신자·참조({', '.join(sorted(thread))})만 넣는다.")
     body = args.get("body", "")
+    figures = ungrounded_figures(body, store)
+    if figures:
+        return (f"본문의 숫자 {', '.join(figures)} 는 이번에 읽은 자료 어디에도 없다. 관련 문서를 search_docs·read_doc 로 읽고 "
+                "거기 적힌 숫자만 쓰거나, 숫자를 빼라.")
     if CONFIRMED_CHANGE_RE.search(body):
         done = [a["args"] for a in store.read_audit()
                 if a["kind"] == "action_executed" and a["name"] in ("update_calendar_event", "create_calendar_event")]
@@ -154,6 +213,27 @@ def _clash_advice(store: Store, start, end, clash: list[dict[str, Any]], moving:
     return (" 프로필 우선순위상 겹치는 일정이 덜 중요하면: " + " ".join(tips) + then) if tips else " 다른 시간을 골라라."
 
 
+def _duplicate_meeting(args: dict[str, Any], store: Store) -> dict[str, Any] | None:
+    """An existing event that a create_calendar_event proposal would duplicate (same external people
+    or the same meeting name, on the same day). A follow-up on another day is not a duplicate."""
+    own = store.own_email
+    title = str(args.get("title", ""))
+    own_dom = own.split("@")[1].lower() if own else ""
+    people = {str(a).lower() for a in (args.get("attendees") or [])} - {own.lower() if own else ""}
+    external = {a for a in people if not a.endswith("@" + own_dom)}
+    try:
+        day = parse_dt(args.get("start", "")).date()
+    except (TypeError, ValueError):
+        day = None
+    for e in store.calendar:
+        if day is not None and parse_dt(e["start"]).date() != day:
+            continue
+        same_people = external & {a["email"].lower() for a in e.get("attendees", []) if a.get("email")}
+        if same_people or any(w in title for w in event_keywords(e, own)):
+            return e
+    return None
+
+
 def _scope_problem(name: str, args: dict[str, Any], store: Store) -> str | None:
     """Schedule triggers review a time window only. Outward actions must stay tied to the
     events under review; anything about other events is left alone (shown to the user as
@@ -163,6 +243,11 @@ def _scope_problem(name: str, args: dict[str, Any], store: Store) -> str | None:
     if store.scope_kind == "email":
         # a new-mail trigger: answer that mail (calendar changes it asks for are fine)
         trig = store.get_email(store.scope[0])
+        if name == "create_calendar_event":
+            dup = _duplicate_meeting(args, store)
+            if dup:
+                return (f"새 일정 '{args.get('title', '')}' 은 기존 일정 {store.label(dup['id'])} 와 같은 회의다(중복 생성). "
+                        f"시간을 바꾸려면 update_calendar_event(event_id=\"{dup['id']}\") 를 쓴다.")
         if name != "send_email" or trig is None:
             return None
         if args.get("in_reply_to") and args["in_reply_to"] != trig["id"]:
@@ -183,15 +268,11 @@ def _scope_problem(name: str, args: dict[str, Any], store: Store) -> str | None:
         if store.get_event(eid) is not None and not store.in_scope(eid):
             return (f"{store.label(eid)} 는 이번 검토 구간 밖 일정이다(대상: {targets}). 구간 밖 일정은 바꾸지 마라.")
     if name == "create_calendar_event":
-        title = str(args.get("title", ""))
-        people = {str(a).lower() for a in (args.get("attendees") or [])} - {(own or "").lower()}
-        for e in store.calendar:
-            same_people = people & {a["email"].lower() for a in e.get("attendees", []) if a.get("email")}
-            same_name = any(w in title for w in event_keywords(e, own))
-            if same_people or same_name:
-                how = (f"시간을 바꿔야 하면 update_calendar_event(event_id=\"{e['id']}\") 를 쓴다."
-                       if store.in_scope(e["id"]) else "그 일정은 이번 검토 구간 밖이므로 아무것도 하지 마라.")
-                return f"새 일정 '{title}' 은 기존 일정 {store.label(e['id'])} 와 같은 회의로 보인다(중복 생성). {how}"
+        e = _duplicate_meeting(args, store)
+        if e:
+            how = (f"시간을 바꿔야 하면 update_calendar_event(event_id=\"{e['id']}\") 를 쓴다."
+                   if store.in_scope(e["id"]) else "그 일정은 이번 검토 구간 밖이므로 아무것도 하지 마라.")
+            return f"새 일정 '{args.get('title', '')}' 은 기존 일정 {store.label(e['id'])} 와 같은 회의로 보인다(중복 생성). {how}"
     if name == "send_email":
         orig = store.get_email(args["in_reply_to"]) if args.get("in_reply_to") else None
         if orig is not None and not any(mail_matches_event(orig, e, own) for e in scope_evs):
@@ -238,6 +319,10 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
         if end - start != orig:
             return (f"{ev['id']} 의 원래 길이({int(orig.total_seconds() // 60)}분)를 유지해야 한다 "
                     f"(제안: {int((end - start).total_seconds() // 60)}분).")
+        if store.scope is not None and ev["id"] not in store.knock_on and not move_requested(ev, store):
+            return (f"{store.label(ev['id'])} 의 시간을 바꿔 달라고 한 메일이 없다. 논의거리나 장애 공유는 일정 변경 사유가 아니다. "
+                    "일정은 그대로 둔다. 외부에서 온 자료 요청에 답하려던 것이면 send_email 을 쓰고, 회의에서 논의할 내용이면 "
+                    "판단을 PREP 으로 기록한 뒤 브리핑에 담아라.")
         ignore = {ev["id"]}
     clash = store.conflicts(start, end, ignore=ignore)
     if clash:
@@ -245,26 +330,6 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
         return (f"{args[s_key][11:16]}~{args[e_key][11:16]} 는 {names} 와 겹친다. 회의 길이를 줄이거나 늘려서 피하지 마라."
                 + _clash_advice(store, start, end, clash, args.get("event_id")))
     return None
-
-
-CITE_PAREN_RE = re.compile(r"\((?:출처|근거)[^)]*\)")
-LEAD_RE = re.compile(r"^(?:[-*]|\d+[.)])\s*(?:\[[ x]\]\s*)?(?:결정할 것\s*:\s*)?")
-
-
-def _repetitive(text: str) -> bool:
-    """True when the same point is pasted into 3+ sections (filler instead of analysis)."""
-    seen: dict[str, set[str]] = {}
-    section = ""
-    for line in text.splitlines():
-        s = line.strip()
-        if s.startswith("#"):
-            section = s
-            continue
-        core = LEAD_RE.sub("", CITE_PAREN_RE.sub("", s)).strip()
-        core = re.split(r"\s*(?:→|->|이 아직|가 아직|을 아직|를 아직)", core)[0].strip()[:14]
-        if len(core) >= 6 and section:
-            seen.setdefault(core, set()).add(section)
-    return sum(1 for secs in seen.values() if len(secs) >= 3) >= 2
 
 
 def _bounce_key(action: dict[str, Any]) -> str:
@@ -275,6 +340,8 @@ def _bounce_key(action: dict[str, Any]) -> str:
 
 def review_targets(sc: dict[str, Any], store: Store) -> list[str]:
     """What this trigger asks the agent to judge (from the trigger alone)."""
+    if store.scope is not None:  # fixed at the start: a meeting moved to another day stays under review
+        return store.scope
     t = sc["trigger"]
     if t["type"] == "schedule":
         evs = store.events_between(parse_dt(t["window_start"]), parse_dt(t["window_end"]))
@@ -284,8 +351,69 @@ def review_targets(sc: dict[str, Any], store: Store) -> list[str]:
     return []
 
 
+def _needs_briefing(decision: str, ev: dict[str, Any], store: Store) -> bool:
+    """PREP always; ACT only for a meeting with outsiders that still takes place today
+    (an internal meeting that was merely moved, or a meeting put off to another day, needs none)."""
+    if decision == "PREP":
+        return True
+    own = "@" + (_own_domain(store) or "")
+    outsiders = any(a.get("email") and not a["email"].lower().endswith(own) for a in ev.get("attendees", []))
+    return decision == "ACT" and outsiders and parse_dt(ev["start"]).date() == store.now.date()
+
+
+def _already_answered(mail: dict[str, Any], store: Store) -> dict[str, Any] | None:
+    """A mail we sent on the same thread, to this sender, within the day before this mail came."""
+    topic = _thread_subject(mail["subject"])
+    return next((s for s in store.sent if _thread_subject(s.get("subject", "")) == topic
+                 and mail["from"]["email"].lower() in {x.lower() for x in s.get("to", [])}
+                 and timedelta(0) <= parse_dt(mail["date"]) - parse_dt(s["date"]) <= timedelta(hours=24)), None)
+
+
+def _outside_mails(ev: dict[str, Any], store: Store) -> list[dict[str, Any]]:
+    own = _own_domain(store)
+    return [m for m in recent_mails_about(ev, store)
+            if m["from"]["email"].split("@")[-1].lower() != own and not _already_answered(m, store)]
+
+
+def _pending_requests_hint(targets: list[str], store: Store) -> str:
+    """Unanswered outside mails about the reviewed meetings, with the exact call that would answer them."""
+    out = []
+    for ev in filter(None, map(store.get_event, targets)):
+        for m in _outside_mails(ev, store):
+            docs = related_sources(ev, store)["docs"]
+            out.append(f"{store.label(ev['id'])} 에 관해 {m['from']['name']} 이 보낸 메일 {m['id']}: '{m['body'][:200]}'. 선호가 이 요청에 해당하면 "
+                       + (f"① {how_to_read(docs, store)} 로 수치를 읽고 ② " if docs else "")
+                       + f"send_email({_reply_to(m, store)}, subject=..., body=...) 를 호출하라. 본문에는 요청 항목별 답을 문서의 숫자 그대로 적는다. ")
+    return "".join(out)
+
+
+def _open_change_requests(sc: dict[str, Any], store: Store, proposed: list[dict[str, Any]]) -> list[str]:
+    """An outside mail asks to move a reviewed meeting, and nobody proposed the move."""
+    own = _own_domain(store)
+    trig = sc["trigger"]
+    if trig["type"] == "email_received":
+        m = store.get_email(trig["email_id"])
+        pairs = [(m, e) for e in store.calendar if m and clearly_about(m, e, store) and parse_dt(e["start"]) > store.now]
+    else:
+        pairs = [(m, e) for e in (store.get_event(i) for i in review_targets(sc, store)) if e
+                 for m in store.inbox if clearly_about(m, e, store)]
+    moved = {p["args"].get("event_id") for p in proposed if p["name"] == "update_calendar_event"}
+    moved |= {a["args"].get("event_id") for a in store.read_audit() if a["kind"] == "validation_giveup"}
+    out = []
+    for m, e in pairs:
+        if (m["from"]["email"].split("@")[-1].lower() == own or not CHANGE_RE.search(m["subject"] + " " + m["body"])
+                or e["id"] in moved or _already_answered(m, store)):
+            continue
+        out.append(f"{store.label(m['id'])} 이 {store.label(e['id'])} 의 시간 변경을 요청했는데 일정 변경 제안이 없다. "
+                   f"요청 내용: '{m['body'][:120]}' (현재 {e['start'][:16]}~{e['end'][11:16]}). "
+                   f'요청한 시간으로 update_calendar_event(event_id="{e["id"]}", new_start=..., new_end=...) 를 호출하라(길이 유지). '
+                   "다른 일정과 겹친다고 반려되면 안내대로 덜 중요한 쪽을 먼저 옮긴다. "
+                   + ("그 일정의 판단은 ACT 로 기록한다." if trig["type"] == "schedule" else ""))
+    return out
+
+
 def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float,
-                    proposed: list[dict[str, Any]]) -> list[str]:
+                    proposed: list[dict[str, Any]], active_prefs: str = "") -> list[str]:
     audit = store.read_audit()
     decided: dict[str, str] = {}
     for a in audit:
@@ -303,17 +431,29 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
     targets = review_targets(sc, store)
     missing = [t for t in targets if t not in decided]
     if missing:
-        gaps.append(f"판단(record_decision)이 없는 대상: {lab(missing)}. 각각 근거를 확인하고 판단을 기록하라.")
+        unread = [m["id"] for t in missing if store.get_event(t) for m in recent_mails_about(store.get_event(t), store)
+                  if m["id"] not in read_sources(store)]
+        gaps.append(f"판단(record_decision)이 없는 대상: {lab(missing)}. 각각 근거를 확인하고 판단을 기록하라."
+                    + (f" 먼저 읽을 메일: {how_to_read(unread, store)}." if unread else ""))
     if sc["trigger"]["type"] == "schedule":
         stray = [t for t in decided if t not in targets]
         if stray:
             gaps.append(f"이번 검토 대상은 일정 {lab(targets)} 뿐이다. {lab(stray)} 는 검토 대상이 아니므로 그 판단은 "
                         "집계되지 않는다. 그 메일이 검토 대상 일정 중 하나에 직접 관한 것일 때만 그 일정의 판단에 반영하고"
                         "(메일 id 는 evidence 로), 검토 구간 밖 일정에 관한 것이면 아무것도 하지 마라.")
+    gaps += _open_change_requests(sc, store, proposed)
+    if active_prefs and not proposed and any(d != "SKIP" for d in decided.values()):
+        gaps.append(f"사용자가 바꾼 선호가 있다: '{active_prefs}'. 아직 외부 행동을 하나도 제안하지 않았다. 이 선호의 조건에 맞는 "
+                    f"대상이 있는지 확인하라(대상: {lab([t for t, d in decided.items() if d != 'SKIP'])}). "
+                    + _pending_requests_hint([t for t, d in decided.items() if d != "SKIP"], store)
+                    + "조건에 맞으면 브리핑보다 먼저 이 행동을 도구로 제안하고, 그 대상의 판단을 ACT 로 기록하라. 맞는 대상이 없으면 그대로 둔다.")
     acted_on = {p["args"].get("event_id") for p in proposed if p["name"] == "update_calendar_event"}
     inconsistent = [t for t in acted_on if t in decided and decided[t] != "ACT"]
     if inconsistent:
-        gaps.append(f"{lab(inconsistent)} 에 외부 행동을 제안했는데 판단이 ACT 가 아니다. 판단을 ACT 로 다시 기록하라.")
+        others = [i for i in acted_on if i not in inconsistent]
+        gaps.append(f"{lab(inconsistent)} 에 외부 행동을 제안했는데 판단이 ACT 가 아니다. 판단을 ACT 로 다시 기록하라."
+                    + (f" 다른 일정({lab(others)})의 변경과 겹쳐서 옮긴 것이면 이유에 그렇게 쓰고 evidence 에 {', '.join(others)} 를 넣어라."
+                       if others else ""))
     for a in audit:
         if a["kind"] == "action_executed" and a["name"] == "update_calendar_event":
             ev = store.get_event(a["args"]["event_id"])
@@ -325,60 +465,24 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                             f"{', '.join(c['id'] + '(' + c['title'] + ')' for c in clash)} 와 겹친다. 프로필의 우선순위 원칙에 따라 "
                             "덜 중요한 쪽을 find_free_slots 로 확인해 옮기는 update_calendar_event 를 제안하고 그 일정의 판단을 ACT 로 기록하거나, "
                             "그대로 두는 이유를 판단 이유에 남겨라.")
-    event_ids = {e["id"] for e in store.calendar}
-    no_brief, off_topic, unsourced, bad_cites, no_sections, thin, repeated = [], [], [], [], [], [], []
     for target, decision in decided.items():
-        if decision in ("PREP", "ACT") and target in event_ids:
-            files = sorted((p for p in (workspace / "outputs").rglob(f"{target}_*briefing.md")
-                            if is_briefing_for(p.name, target) and p.stat().st_mtime >= t0 - 1),
-                           key=lambda p: p.stat().st_mtime, reverse=True)
-            if not files:
-                no_brief.append(target)
-                continue
-            words = event_keywords(store.get_event(target), store.own_email)
-            text = files[0].read_text(encoding="utf-8")
-            if words and not any(w in text for w in words):
-                off_topic.append(target)
-            if not ("리스크" in text and "결정" in text):
-                no_sections.append(target)
-            cited = set(CITE_RE.findall(text))
-            fake = sorted(c for c in cited if store.get_email(c) is None and store.read_doc(c) is None)
-            if not cited:
-                unsourced.append(target)
-            elif fake:
-                bad_cites.append(f"{store.label(target)}: {', '.join(fake)}")
-            elif all(c.startswith("notes/") for c in cited):
-                thin.append(target)
-            ev = store.get_event(target)
-            stray_mail = sorted(c for c in cited if (m := store.get_email(c)) is not None
-                                and not mail_matches_event(m, ev, store.own_email)
-                                and not any(mail_matches_event(m, e, store.own_email) for e in store.calendar))
-            if stray_mail:
-                bad_cites.append(f"{store.label(target)}: {', '.join(store.label(c) for c in stray_mail)} 는 이 회의와 무관한 메일")
-            if _repetitive(text):
-                repeated.append(target)
-    if no_sections:
-        gaps.append(f"브리핑에 '⚠ 리스크·모순'과 '이번 회의에서 내릴 결정 → 추천 대응' 절이 없다: {lab(no_sections)}. "
-                    "회의록의 미완료 약속([ ])·보낸 메일·문서 수치를 대조해 두 절을 채워 다시 써라.")
-    if thin:
-        gaps.append(f"브리핑 근거가 지난 회의록뿐이다: {lab(thin)}. 회의록의 미완료 약속은 '할 일'일 뿐 답이 아니다. "
-                    "search_docs·search_emails 로 그 약속에 해당하는 실제 수치·문서·최근 메일을 찾아 read_doc/read_email 로 읽고, "
-                    "구체적 숫자와 그 출처(docs/ 경로, 메일 id)를 넣어 브리핑을 다시 써라.")
-    if repeated:
-        gaps.append(f"브리핑의 여러 절에 같은 문장이 되풀이된다: {lab(repeated)}. 절마다 역할이 다르다 — 리스크·모순은 자료끼리 "
-                    "어긋나는 점, 결정은 회의에서 고를 선택지와 추천, 숫자·자료는 실제 수치다. 겹치는 줄을 지우고 새 근거로 채워라.")
-    if unsourced:
-        gaps.append(f"브리핑에 출처(메일 id, docs/·notes/ 경로)가 하나도 없다: {lab(unsourced)}. 실제로 읽은 메일·문서·회의록의 "
-                    "id 와 경로를 각 항목 옆에 붙여 다시 써라.")
-    if bad_cites:
-        gaps.append("브리핑에 존재하지 않거나 무관한 출처가 적혀 있다 — " + "; ".join(bad_cites) + ". 실제로 읽은 자료만 출처로 쓰고, "
-                    "확인하지 않은 내용은 지워라.")
-    if off_topic:
-        gaps.append(f"브리핑이 해당 회의의 제목·참석자·회사를 전혀 언급하지 않는다(다른 회의 내용일 수 있음): {lab(off_topic)}. "
-                    "그 회의의 참석자·관련 메일·회의록을 다시 읽고 브리핑을 새로 써라.")
-    if no_brief:
-        gaps.append(f"PREP/ACT 로 판단했지만 브리핑 파일이 실제로 없는 회의: {', '.join(no_brief)}. "
-                    "write_file 로 /outputs/<회의 날짜>/<id>_briefing.md 를 작성하라(관련 메일·회의록·문서를 읽고 구체적 내용과 출처를 넣는다).")
+        ev = store.get_event(target)
+        if ev is None or not _needs_briefing(decision, ev, store):
+            continue
+        files = sorted((p for p in (workspace / "outputs").rglob(f"{target}_*briefing.md")
+                        if is_briefing_for(p.name, target) and p.stat().st_mtime >= t0 - 1),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        # only grounded briefings can be saved (grounding.guard_briefing), so a file on disk is done
+        if not files and not any(a["kind"] == "briefing_giveup" and a["target_id"] == target for a in audit):
+            rel = related_sources(ev, store)
+            src = rel["mails"] + rel["notes"] + rel["docs"]
+            unread = [s for s in src if s not in read_sources(store)]
+            path = f"/outputs/{ev['start'][:10]}/{target}_briefing.md"
+            gaps.append(f"브리핑 파일이 실제로 없는 회의: {store.label(target)}. "
+                        + (f"순서대로 하라. ① 자료 읽기: {how_to_read(src, store)} (모두 다시 읽어라). ② " if src else "")
+                        + f'write_file(file_path="{path}", content=...) 로 브리핑을 저장하라. 읽은 자료의 사실과 숫자만 쓰고, '
+                        "줄마다 출처를 괄호로 붙이고, 정해진 브리핑 형식의 절을 모두 채워라. 다른 일은 하지 마라."
+                        + (f" 아직 읽지 않은 자료: {', '.join(unread)}." if unread else ""))
     # external request mails that back an ACT decision but got no reply proposal (and were not answered before)
     own = _own_domain(store)
     evidence_of: dict[str, list[str]] = {}
@@ -387,6 +491,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             evidence_of[a["target_id"]] = a.get("evidence", [])
     replied = {p["args"].get("in_reply_to") for p in proposed if p["name"] == "send_email"}
     replied |= {m.get("in_reply_to") for m in store.sent}
+    replied |= {m["id"] for m in store.inbox if _already_answered(m, store)}
     # a mail proposed (approved or rejected) to the original sender in this run also counts:
     # the model often omits in_reply_to, and a rejected reply must not be pushed again
     addressed = {str(a).strip().lower() for p in proposed if p["name"] == "send_email"
@@ -401,15 +506,24 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
     for t, d in decided.items():
         if d != "ACT":
             continue
-        for ev_id in evidence_of.get(t, []) + ([t] if t.startswith("mail-") else []):
+        about = [m["id"] for m in _outside_mails(store.get_event(t), store)] if store.get_event(t) else []
+        cited = list(dict.fromkeys(evidence_of.get(t, []) + about + ([t] if t.startswith("mail-") else [])))
+        # the meeting is being moved: answer the request to move it, not every older mail about it
+        moving = [i for i in cited if (m := store.get_email(str(i))) and CHANGE_RE.search(m["subject"] + " " + m["body"])]
+        for ev_id in moving or cited:
             m = store.get_email(ev_id) if isinstance(ev_id, str) else None
             if (m and m in store.inbox and m["from"]["email"].split("@")[-1] != own
                     and ev_id not in replied and ev_id not in unanswered):
                 unanswered.append(ev_id)
-    if unanswered and not delegated:
-        gaps.append(f"ACT 의 근거인 외부 요청 메일 {lab(unanswered)} 에 회신이나 전달 제안이 없다. 상대가 답을 기다리면, "
-                    "프로필·학습된 선호에 따라 회신(원 발신자, cc 유지, in_reply_to=메일 id)하거나 담당자에게 전달하는 send_email 을 제안하라. "
-                    "학습된 선호가 직접 회신을 막으면 그 선호를 따른다. 일정 변경을 확정하는 내용은 그 변경이 승인된 뒤에만 쓴다.")
+    for mid in unanswered if not delegated else []:
+        m = store.get_email(mid)
+        asks_change = bool(CHANGE_RE.search(m["subject"] + " " + m["body"]))
+        done = [a["args"] for a in audit if a["kind"] == "action_executed" and a["name"] == "update_calendar_event"]
+        gaps.append(f"ACT 의 근거인 외부 요청 메일 {lab([mid])} 에 회신이나 전달 제안이 없다. 발신 {m['from']['name']}, 내용: '{m['body'][:150]}'. "
+                    f"프로필·학습된 선호에 따라 send_email({_reply_to(m, store)}, subject=..., body=...) 로 회신하거나, 학습된 선호가 직접 회신을 "
+                    "막으면 정해진 담당자에게 전달하라. "
+                    + (f"실행된 일정 변경: {json.dumps(done, ensure_ascii=False)[:300]}. 실행된 변경만 확정으로 쓴다."
+                       if asks_change else "회의에서 답하면 되는 요청이면 회신하지 말고, 그 일정의 판단을 PREP 으로 다시 기록하라."))
     trig = sc["trigger"]
     if trig["type"] == "email_received" and decided.get(trig["email_id"]) == "PREP" and not delegated:
         m = store.get_email(trig["email_id"])
@@ -417,6 +531,15 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             gaps.append(f"외부에서 온 메일 {lab([trig['email_id']])} 을 PREP 으로만 두면 상대는 답을 받지 못한다. 상대가 답을 기다리면 "
                         "프로필·학습된 선호가 정한 방식대로(직접 회신 또는 담당자에게 전달) send_email 을 제안하고 판단을 ACT 로 다시 "
                         "기록하라. 답할 필요가 없으면 SKIP 과 그 이유를 기록하라.")
+    if trig["type"] == "email_received" and decided.get(trig["email_id"]) in ("PREP", "ACT") and not proposed:
+        m = store.get_email(trig["email_id"])
+        s = _already_answered(m, store) if m else None
+        if s:
+            gaps = [g for g in gaps if "행동 도구 호출이 없다" not in g]
+            gaps.append(f"{lab([m['id']])} 과 같은 건에 이미 {s['id']} 로 답했다: '{s['body'][:80]}'. list_events 로 캘린더에도 "
+                        "반영됐는지 확인하라. 새로운 요청이 없으면 이미 처리된 일이므로 판단을 SKIP(근거에 "
+                        f"{s['id']})으로 다시 기록하고, 메일을 또 보내지 마라.")
+            return gaps
     pending = unlearned_rejections(audit)
     if pending:
         gaps.append("사용자가 제안을 거절하며 이유를 남겼는데 선호로 저장하지 않았다: "
@@ -429,7 +552,14 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
                     "요청 메일에 회신해야 하면 send_email(원 발신자에게, cc 유지, in_reply_to=메일 id), 일정을 옮겨야 하면 "
                     "find_free_slots 로 확인 후 update_calendar_event 를 지금 호출하라. 승인 전에는 실행되지 않는다. "
                     "외부 행동이 필요 없다면 판단을 PREP 또는 SKIP 으로 다시 기록하라.")
-    return gaps
+    # a small model works top-down and the rounds are limited: decisions and outward actions first,
+    # briefing polish last (s1 once spent all rounds on briefings and never proposed the reschedule)
+    return sorted(gaps, key=lambda g: next((i for i, k in enumerate(GAP_PRIORITY) if k in g), len(GAP_PRIORITY)))
+
+
+GAP_PRIORITY = ("메일을 하나도", "판단(record_decision)이 없는", "이번 검토 대상은", "같은 건에 이미", "시간 변경을 요청했는데",
+                "사용자가 바꾼 선호가", "외부 행동 도구 호출이 없다", "회신이나 전달 제안이 없다", "PREP 으로만 두면", "바뀐 시간",
+                "외부 행동을 제안했는데", "선호로 저장하지", "브리핑 파일이 실제로 없는")
 
 
 DEFAULT_REJECT_MESSAGES = {"사용자가 거절함", ""}
@@ -458,11 +588,35 @@ def learned_preferences(prof: Path) -> str:
     return text.split("## 학습된 선호", 1)[1].split("\n", 1)[-1].strip()
 
 
+def active_preferences(prof: Path) -> str:
+    """Preference sections the user added to the profile (e.g. '## 이번 주 변경된 선호'), learned ones excluded."""
+    text = prof.read_text(encoding="utf-8") if prof.exists() else ""
+    parts = re.findall(r"^## ([^\n]*선호[^\n]*)\n(.*?)(?=^## |\Z)", text, flags=re.M | re.S)
+    return " ".join(" ".join(body.split()) for head, body in parts if not head.startswith("학습된")).strip()
+
+
+def record_summary(store: Store) -> str:
+    """What this run has done so far, from the audit log only."""
+    audit = store.read_audit()
+    last = {a["target_id"]: a for a in audit if a["kind"] == "decision"}
+    L = ["### 판단"] + [f"- {store.label(t)}: {a['decision']} — {a['reason']}" for t, a in last.items()]
+    L += ["### 저장된 브리핑"] + (sorted({f"- {store.label(a['target_id'])}" for a in audit if a["kind"] == "briefing_saved"}) or ["- 없음"])
+    L.append("### 외부 행동")
+    acts = [a for a in audit if a["kind"] == "approval"]
+    for a in acts:
+        what = a["args"].get("event_id") or ", ".join(map(str, a["args"].get("to") or [])) or a["args"].get("title", "")
+        when = f" → {a['args']['new_start'][:16]}" if a["args"].get("new_start") else ""
+        done = "거절됨" if a["decision"]["type"] == "reject" else "승인·실행됨"
+        L.append(f"- {a['tool']} {what}{when}: {done}" + (f" ({a['decision'].get('message')})" if a["decision"].get("message") else ""))
+    if not acts:
+        L.append("- 없음")
+    return "\n".join(L)
+
+
 def self_check_message(gaps: list[str]) -> str:
     lines = "\n".join(f"- {g}" for g in gaps)
-    return (f"[자기 점검] 실행 기록을 확인해 보니 아직 끝나지 않은 일이 있다.\n{lines}\n"
-            "이 항목들을 도구를 호출해 실제로 처리한 뒤, 마지막 요약을 다시 작성하라. "
-            "요약에는 실제로 만든 파일과 실제로 호출한 행동만 적는다.")
+    return (f"[자기 점검] 실행 기록을 확인해 보니 아직 끝나지 않은 일이 있다. 아래 한 가지만 지금 처리하라.\n{lines}\n"
+            "설명만 하지 말고 도구를 실제로 호출하라. 이미 끝난 일은 다시 하지 않는다. 끝나면 한 문장으로 답한다.")
 
 
 def auto_approver(action: dict[str, Any], store: Store) -> dict[str, Any]:
@@ -526,6 +680,10 @@ def _message_text(msg) -> str:
     return "".join(b.get("text", "") for b in content if isinstance(b, dict))
 
 
+def runs_root() -> Path:
+    return Path(os.getenv("PREP_RUNS_DIR") or ROOT / "runs")
+
+
 def run_scenario(
     sc: dict[str, Any],
     approver: Approver = auto_approver,
@@ -537,7 +695,7 @@ def run_scenario(
     prior_runs: list[str] | None = None,
 ) -> RunResult:
     run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + sc["id"] + "-" + uuid.uuid4().hex[:4]
-    run_dir = ROOT / "runs" / run_id
+    run_dir = runs_root() / run_id
     workspace = prepare_workspace(workspace or ROOT / "workspace", data_dir, fresh=fresh_workspace)
     # scenario-level profile change (personalization tests): append once
     # (removed again after the run so it does not leak into other scenarios)
@@ -571,6 +729,8 @@ def run_scenario(
         # "run_id" is reserved by LangGraph: with it, a 2nd invoke on the thread is silently skipped
         "metadata": {"prep_run_id": run_id, "scenario": sc["id"], "now": sc["now"]},
     }
+    prefs_now = active_preferences(prof)
+    log: list[Any] = []  # messages of every conversation in this run, in order
     t0 = time.time()
     proposed: list[dict[str, Any]] = []
     bounces: dict[str, int] = {}
@@ -624,23 +784,35 @@ def run_scenario(
                 resume[intr.id] = {"decisions": decisions}
             payload = Command(resume=resume)
 
-    first = trigger_message(sc)
+    base = trigger_message(sc)
+    if prefs_now:
+        base += "\n\n[프로필에서 사용자가 바꾼 선호 — 조건에 맞으면 기본 원칙보다 먼저 따른다]\n" + prefs_now
     if learned:
         # the memory file is in the system prompt too, but a small model misses it; repeat it where it looks
-        first += ("\n\n[메모리의 학습된 선호 — 사용자가 이전에 거절하며 알려준 규칙. 외부 행동 전에 반드시 따른다]\n" + learned)
-    result = drive({"messages": [HumanMessage(first)]})
-    # Self-check: small local models tend to stop early. Look only at structural
-    # gaps in this run's own record (never at expected answers) and ask the
-    # agent to finish them, at most MAX_SELF_CHECKS times.
+        base += ("\n\n[메모리의 학습된 선호 — 사용자가 이전에 거절하며 알려준 규칙. 외부 행동 전에 반드시 따른다]\n" + learned)
+    result = drive({"messages": [HumanMessage(base)]})
+    log += result["messages"]
+    # Self-check: look only at structural gaps in this run's own record (never at expected answers).
+    # Each round is a NEW conversation about ONE open item: a small model with a 16k context loses
+    # the instructions when several items pile up at the end of a long conversation.
+    tries: dict[str, int] = {}
+    rounds = 0
     for round_no in range(1, int(os.getenv("PREP_SELF_CHECKS", str(MAX_SELF_CHECKS))) + 1):
-        gaps = completion_gaps(sc, store, workspace, t0, proposed)
-        if not gaps:
+        gaps = completion_gaps(sc, store, workspace, t0, proposed, prefs_now)
+        todo = next((g for g in gaps if tries.get(g[:60], 0) < MAX_TRIES_PER_GAP), None)
+        if todo is None:
+            if gaps:
+                store.audit("self_check_unresolved", gaps=gaps)
             break
-        store.audit("self_check", round=round_no, gaps=gaps)
-        emit("self_check", gaps)
-        if result.get("aborted"):
-            break
-        result = drive({"messages": [HumanMessage(self_check_message(gaps))]})
+        tries[todo[:60]] = tries.get(todo[:60], 0) + 1
+        rounds = round_no
+        store.audit("self_check", round=round_no, gaps=gaps, focus=todo)
+        emit("self_check", [todo])
+        bounces.clear()
+        config["configurable"] = {"thread_id": f"{run_id}-check{round_no}"}
+        result = drive({"messages": [HumanMessage(
+            f"{base}\n\n[지금까지의 실행 기록]\n{record_summary(store)}\n\n{self_check_message([todo])}")]})
+        log += result["messages"]
 
     # Fallback outside the model: a reason the user typed must not be lost just because the model forgot to save it.
     for reason in unlearned_rejections(store.read_audit()):
@@ -652,7 +824,9 @@ def run_scenario(
     if appended:
         prof.write_text(prof.read_text(encoding="utf-8").replace("\n\n" + extra_profile.strip() + "\n", "\n", 1),
                         encoding="utf-8")
-    final_text = _message_text(result["messages"][-1])
+    final_text = _message_text(log[-1])
+    if rounds:  # the last conversation covered one item only: summarise the whole run from the record
+        final_text = record_summary(store)
 
     def produced() -> list[str]:
         return sorted(str(p.relative_to(workspace)).replace("\\", "/") for p in (workspace / "outputs").rglob("*.md")
@@ -675,7 +849,7 @@ def run_scenario(
     store.audit("run_end", seconds=res.seconds, outputs=outputs)
     (run_dir / "final.md").write_text(final_text, encoding="utf-8")
     # self-contained run record: full message log, produced files, human-readable trace
-    (run_dir / "messages.json").write_text(json.dumps(_dump_messages(result["messages"]), ensure_ascii=False, indent=1),
+    (run_dir / "messages.json").write_text(json.dumps(_dump_messages(log), ensure_ascii=False, indent=1),
                                            encoding="utf-8")
     for rel in outputs:
         dst = run_dir / rel

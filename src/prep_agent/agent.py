@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, create_deep_agent, register_harness_profile
 from deepagents.backends import FilesystemBackend
+from deepagents.backends.protocol import WriteResult
 from langchain.agents.middleware import TodoListMiddleware
 from langchain.chat_models import init_chat_model
 from langgraph.checkpoint.memory import InMemorySaver
 
+from .grounding import guard_briefing
 from .prompts import RESEARCHER_PROMPT, SYSTEM_PROMPT
 from .store import Store
 from .tools import ACTION_TOOLS, build_tools
@@ -35,7 +38,20 @@ class WorkspaceBackend(FilesystemBackend):
     On Windows, Path.resolve() of a not-yet-existing path can come back with the
     long-path prefix (\\\\?\\C:\\...), which makes the upstream root check reject
     legitimate paths such as a new /outputs/<date>/ folder.
+
+    It also refuses to save a briefing that is not backed by what the agent read
+    (see grounding.py), and a briefing for something outside this run's scope.
     """
+
+    store: Store | None = None
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        m = re.match(r"((?:evt|mail)-\d+)(?:_.*)?_briefing\.md$", file_path.replace("\\", "/").rsplit("/", 1)[-1])
+        if m and self.store is not None:
+            problem, content = guard_briefing(m.group(1), content, self.store)
+            if problem:
+                return WriteResult(error=problem)
+        return super().write(file_path, content)
 
     def _resolve_path(self, key: str) -> Path:
         if not (self.virtual_mode and os.name == "nt"):
@@ -80,6 +96,8 @@ def build_agent(store: Store, workspace: Path):
         "system_prompt": RESEARCHER_PROMPT,
         "tools": tools["read"],
     }
+    backend = WorkspaceBackend(root_dir=workspace, virtual_mode=True)
+    backend.store = store
     agent = create_deep_agent(
         model=make_model(),
         tools=tools["read"] + tools["decide"] + tools["act"] + tools["personalize"],
@@ -88,7 +106,7 @@ def build_agent(store: Store, workspace: Path):
         # planning tool (write_todos) is not part of the default stack in deepagents 0.7
         middleware=[TodoListMiddleware()],
         memory=["/memory/AGENTS.md"],
-        backend=WorkspaceBackend(root_dir=workspace, virtual_mode=True),
+        backend=backend,
         interrupt_on={name: {"allowed_decisions": ["approve", "edit", "reject"]} for name in ACTION_TOOLS},
         checkpointer=InMemorySaver(),
         name="prep-agent",

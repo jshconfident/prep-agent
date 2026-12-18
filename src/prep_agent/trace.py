@@ -83,7 +83,16 @@ def write_trace(run_dir: Path) -> Path:
         L += ["### 자기 점검 (러너가 실행 기록의 빈칸을 찾아 다시 지시)", ""]
         for c in checks:
             L.append(f"- {c['round']}회차:")
-            L += [f"  - {g}" for g in c["gaps"]]
+            L += [f"  - {'**이번 회차에 시킨 일** ' if g == c.get('focus') else ''}{g}" for g in c["gaps"]]
+        L.append("")
+
+    unresolved = [g for a in audit if a["kind"] == "self_check_unresolved" for g in a["gaps"]]
+    if unresolved:
+        L += ["- ⚠ 두 번씩 시켰지만 끝내 처리되지 않은 일:"] + [f"  - {g}" for g in unresolved] + [""]
+    refused = [a for a in audit if a["kind"] in ("briefing_rejected", "briefing_giveup")]
+    if refused:
+        L += ["### 저장이 거부된 브리핑 (읽은 자료로 뒷받침되지 않음)", ""]
+        L += [f"- {a['target_id']}{' (중단)' if a['kind'] == 'briefing_giveup' else ''}: {' / '.join(a['problems'])}" for a in refused]
         L.append("")
 
     # decisions
@@ -124,7 +133,7 @@ def write_trace(run_dir: Path) -> Path:
     L += ["", "## 8. 생성된 결과물", ""] + ([f"- `{o}`" for o in outputs] or ["- 없음"])
     final_p = run_dir / "final.md"
     if final_p.exists():
-        L += ["", "## 9. 에이전트 최종 요약", "", final_p.read_text(encoding="utf-8")]
+        L += ["", "## 9. 최종 요약", "", final_p.read_text(encoding="utf-8")]
     out = run_dir / "trace.md"
     out.write_text("\n".join(L) + "\n", encoding="utf-8")
     return out

@@ -21,7 +21,7 @@ from typing import Any
 from rich.console import Console
 from rich.table import Table
 
-from .runner import RunResult, auto_approver, load_scenario, run_with_requirements
+from .runner import RunResult, auto_approver, load_scenario, run_with_requirements, runs_root
 from .store import ROOT, Store, is_briefing_for, parse_dt
 
 console = Console()
@@ -156,7 +156,7 @@ def run_eval(only: list[str] | None = None, repeats: int = 1) -> Path:
         for p in paths:
             sc = load_scenario(str(p))
             console.print(f"[bold]▶ {sc['id']}[/] ({rep + 1}/{repeats}) {sc.get('title', '')}")
-            ws = ROOT / "runs" / "_eval_workspaces" / f"{sc['id']}_{rep}"
+            ws = runs_root() / "_eval_workspaces" / f"{sc['id']}_{rep}"
             try:
                 res = run_with_requirements(sc, approver=auto_approver, workspace=ws, fresh_workspace=True)
                 s = score(res)

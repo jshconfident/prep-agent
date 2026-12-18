@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
 from langchain_core.tools import tool
 
+from .grounding import read_sources, recent_mails_about
 from .store import Store, mail_matches_event, parse_dt
 
 ACTION_TOOLS = ("send_email", "update_calendar_event", "create_calendar_event")
@@ -118,8 +119,9 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
         return _j(_email_brief(m, full=True)) if m else f"메일 {email_id} 없음"
 
     @tool
-    def list_recent_emails(hours: int = 48) -> str:
-        """[읽기] 현재 시각 기준 최근 N시간 동안 받은 메일 목록(요약)."""
+    def list_recent_emails(hours: int = 72) -> str:
+        """[읽기] 현재 시각 기준 최근 N시간 동안 받은 메일 목록(요약). 최소 72시간을 본다."""
+        hours = max(int(hours), 72)  # a request sent two days before the meeting must not fall out of view
         since = store.now - timedelta(hours=hours)
         res = sorted([m for m in store.inbox if parse_dt(m["date"]) >= since], key=lambda m: m["date"], reverse=True)
         store.audit("tool", name="list_recent_emails", args={"hours": hours}, count=len(res))
@@ -149,6 +151,7 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
     # ----------------------------------------------------------- DECIDE
     empty_evidence_asked: dict[str, bool] = {}
     mismatch_asked: dict[str, bool] = {}
+    downgrade_asked: dict[str, bool] = {}
 
     @tool
     def record_decision(
@@ -164,6 +167,10 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
         evidence: 판단 근거가 된 메일 id, 문서 경로, 회의록 경로 등. 반복·개인 일정처럼 일정 자체가 근거면 일정 id."""
         target_id = target_id.strip()
         evidence = [e for e in (evidence or []) if str(e).strip()]
+        # ids and paths that do not exist are no evidence, whatever the model says
+        invented = [str(e) for e in evidence if re.fullmatch(r"(?:mail|sent|evt)-\S+|\S+\.md", str(e).strip())
+                    and not (store.get_email(str(e)) or store.get_event(str(e)) or store.read_doc(str(e)) is not None)]
+        evidence = [e for e in evidence if str(e) not in invented]
         problem = None
         if not re.fullmatch(r"[\w-]+", target_id):
             problem = (f"target_id 는 대상 하나의 id 여야 한다(받은 값: {target_id!r}). "
@@ -176,6 +183,26 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
                         "검토 구간 밖 일정에 관한 메일이면 판단도 행동도 하지 마라." if store.scope_kind == "schedule" else
                         "이번 실행은 새로 도착한 그 메일 하나만 판단한다. 다른 메일·일정은 판단하지 말고, 관련 있으면 evidence 에만 넣어라. "
                         "그 메일이 요청한 일정 변경·생성은 판단 없이 도구 호출로 제안하면 된다.")
+        if not problem and store.scope_kind == "schedule" and not any(
+                a["kind"] == "tool" and a["name"] in ("list_recent_emails", "search_emails", "read_email")
+                for a in store.read_audit()):
+            problem = ("아직 메일을 하나도 확인하지 않았다. 판단 전에 list_recent_emails 로 최근 메일을 읽고 이 일정에 관한 "
+                       "요청·변경·취소 신호가 있는지 확인하라.")
+        if not problem and store.get_event(target_id) and store.scope_kind == "schedule":
+            unread = [m["id"] for m in recent_mails_about(store.get_event(target_id), store) if m["id"] not in read_sources(store)]
+            if unread:
+                calls = ", ".join(f'read_email(email_id="{i}")' for i in unread)
+                problem = f"{store.label(target_id)} 에 관한 메일을 아직 읽지 않았다. 먼저 {calls} 를 호출하고 그 내용으로 판단하라."
+        if not problem and decision == "SKIP" and store.get_event(target_id):
+            # "already handled" must be true: a small model drops a job by declaring it done
+            prior_open = next((a["decision"] for a in reversed(store.read_audit())
+                               if a["kind"] == "decision" and a["target_id"] == target_id), None) in ("PREP", "ACT")
+            own_dom = "@" + (store.own_email or "@").split("@")[-1]
+            outside = any(a.get("email") and not a["email"].lower().endswith(own_dom) for a in store.get_event(target_id)["attendees"])
+            if prior_open and (outside or not downgrade_asked.get(target_id)):
+                downgrade_asked[target_id] = True
+                problem = (f"{store.label(target_id)} 는 이번 실행에서 이미 준비나 행동이 필요하다고 판단했다. 스스로 끝냈다고 SKIP 으로 바꾸지 마라"
+                           "(끝난 일도 PREP/ACT 로 남는다). 남은 일(브리핑 저장, 메일·일정 제안)을 도구로 실제로 처리하라.")
         auto_evidence = False
         if not problem and not evidence:
             # A SKIP of a routine event is backed by the event itself. For PREP/ACT ask once for real
@@ -186,7 +213,7 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
                 empty_evidence_asked[target_id] = True
                 problem = (f"{target_id} 를 {decision} 로 판단한 근거(메일 id, 문서·회의록 경로)를 evidence 에 넣어 다시 호출하라.")
         ev = store.get_event(target_id)
-        dropped: list[str] = []
+        dropped: list[str] = list(invented)
         if not problem and ev is not None:
             # a mail cited as evidence must plausibly be about this event. First time: explain and refuse.
             # After that: the unrelated mail is removed from the evidence (never accepted), and it may not
@@ -212,7 +239,7 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
                            f"(외부 미팅이면 준비가 필요하다{f'; 이미 기록한 판단 {prior} 를 바꿀 이유가 아니다' if prior else ''}). "
                            "다른 일정의 변경 때문에 생긴 연쇄 조치라면 원인이 된 일정 id 도 evidence 에 함께 넣어라.")
             elif unrelated:
-                dropped = [str(e) for e, _ in unrelated]
+                dropped += [str(e) for e, _ in unrelated]
                 evidence = [x for x in evidence if str(x) not in dropped]
                 if prior and prior != decision:
                     problem = (f"{', '.join(dropped)} 는 {target_id} 와 무관한 메일이라 근거가 될 수 없다. "
@@ -225,7 +252,7 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
         store.audit("decision", target_id=target_id, decision=decision, reason=reason, evidence=evidence,
                     auto_evidence=auto_evidence, **({"dropped_evidence": dropped} if dropped else {}))
         return (f"기록됨: {target_id} → {decision}" + (" (근거: 일정 자체)" if auto_evidence else "")
-                + (f" (무관한 메일 {', '.join(dropped)} 는 근거에서 제외)" if dropped else ""))
+                + (f" (없거나 무관한 {', '.join(dropped)} 는 근거에서 제외)" if dropped else ""))
 
     # -------------------------------------------------------------- ACT
     @tool

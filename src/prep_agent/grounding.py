@@ -1,0 +1,225 @@
+"""Grounding: a briefing (or a mail) may only say what the agent actually read.
+
+A small local model happily writes a briefing before reading anything, with invented
+file names and figures. Asking it not to in the prompt does not work, so the check sits
+where the file is saved: an ungrounded briefing is refused, and the refusal names the
+real mails, notes and documents to read first.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+from datetime import timedelta
+from typing import Any
+
+from .store import Store, event_keywords, parse_dt
+
+MAIL_CITE_RE = re.compile(r"\b(?:mail|sent|evt)-\d+\b")
+DOC_CITE_RE = re.compile(r"[\w./\-]+\.md\b")
+# figures worth checking: a number with a unit that carries a claim (dates and clock times are not)
+FIGURE_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(%|％|억|만|천|원|달러|개월|배|명|건|개)")
+NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+CHANGE_RE = re.compile(r"옮기|옮길|옮겨|변경|미루|미룰|연기|앞당|당겨|(?:시간|일정)\s*조정")
+MAX_WRITE_BOUNCES = 5
+MIN_DOC_SCORE = 15  # rare words shared with the event's mails and notes (sample data: unrelated <= 10.5, related >= 19)
+
+
+def clearly_about(mail: dict[str, Any], ev: dict[str, Any], store: Store) -> bool:
+    """Stricter than mail_matches_event (colleagues share every internal meeting): the mail comes
+    from the event's outside company, or names the meeting."""
+    own = store.own_email or ""
+    own_dom = own.split("@")[-1].lower()
+    sender_dom = mail["from"]["email"].split("@")[-1].lower()
+    ext = {a["email"].split("@")[-1].lower() for a in ev.get("attendees", []) if a.get("email")} - {own_dom}
+    colleagues = {a.get("name") for a in ev.get("attendees", []) if a.get("email", "").lower().endswith("@" + own_dom)}
+    words = event_keywords(ev, own) - colleagues
+    text = mail.get("subject", "") + " " + mail.get("body", "")
+    # one passing word in a long body is not enough (a VC mail mentioning '채용 계획' is not about an interview)
+    return (sender_dom in ext or any(w in mail.get("subject", "") for w in words)
+            or sum(1 for w in words if w in text) >= 2)
+
+
+def recent_mails_about(ev: dict[str, Any], store: Store, hours: int = 24 * 7) -> list[dict[str, Any]]:
+    return [m for m in store.inbox if timedelta(0) <= store.now - parse_dt(m["date"]) <= timedelta(hours=hours)
+            and clearly_about(m, ev, store)]
+
+
+def move_requested(ev: dict[str, Any], store: Store) -> bool:
+    return any(CHANGE_RE.search(m["subject"] + " " + m["body"]) for m in recent_mails_about(ev, store))
+
+
+def _terms(text: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Za-z]{3,}|[가-힣]{2,}", text)}
+
+
+def related_sources(ev: dict[str, Any], store: Store) -> dict[str, list[str]]:
+    """What exists about this event: mails about it, past notes of its series, documents that
+    are attached to those mails or share their (rare) vocabulary."""
+    mails = recent_mails_about(ev, store)
+    notes = store.notes_for_series(ev.get("series", "")) if ev.get("series") not in (None, "personal") else []
+    need = " ".join([ev.get("title", ""), ev.get("description", "")]
+                    + [m["subject"] + " " + m["body"] for m in mails] + [n["content"] for n in notes])
+    attached = [a for m in mails for a in m.get("attachments", []) if store.read_doc(str(a)) is not None]
+    docs = {f"docs/{p.name}": _terms(p.read_text(encoding="utf-8")) for p in store._doc_paths() if p.parent.name == "docs"}
+    df: dict[str, int] = {}
+    for words in docs.values():
+        for w in words:
+            df[w] = df.get(w, 0) + 1
+    score = {d: sum(math.log((len(docs) + 1) / df[w]) for w in words if w in need.lower()) for d, words in docs.items()}
+    best = max(score.values(), default=0)
+    ranked = [d for d, s in sorted(score.items(), key=lambda x: -x[1]) if s >= MIN_DOC_SCORE and s >= best * 0.6]
+    return {"mails": [m["id"] for m in mails], "notes": [n["path"] for n in notes],
+            "docs": list(dict.fromkeys([str(a).lstrip("/") for a in attached] + ranked))[:3]}
+
+
+def read_sources(store: Store) -> set[str]:
+    """ids/paths whose full text was returned to the agent in this run."""
+    out: set[str] = set()
+    for a in store.read_audit():
+        if a["kind"] != "tool":
+            continue
+        args = a["args"]
+        if a["name"] == "read_email":
+            out.add(str(args["email_id"]))
+        elif a["name"] == "read_doc":
+            out.add(str(args["path"]).lstrip("/"))
+        elif a["name"] == "get_past_meeting_notes":
+            out |= {n["path"] for n in store.notes_for_series(args["series"])}
+        elif a["name"] == "search_sent_emails":
+            out |= {m["id"] for m in store.search_emails(args["query"], folder="sent")}
+    return out
+
+
+def _source_text(src: str, store: Store) -> str:
+    m = store.get_email(src)
+    return (m["subject"] + " " + m["body"]) if m else (store.read_doc(src) or "")
+
+
+def citations(text: str) -> set[str]:
+    return set(MAIL_CITE_RE.findall(text)) | {c.lstrip("/") for c in DOC_CITE_RE.findall(text) if "_briefing" not in c}
+
+
+def fake_citations(text: str, store: Store) -> list[str]:
+    return sorted(c for c in citations(text)
+                  if store.get_email(c) is None and store.get_event(c) is None and store.read_doc(c) is None)
+
+
+def ungrounded_figures(text: str, store: Store) -> list[str]:
+    """Figures in the text that appear in nothing the agent read (nor in the calendar/profile facts)."""
+    known = " ".join(_source_text(s, store) for s in read_sources(store))
+    known += " ".join(e.get("title", "") + " " + e.get("description", "") for e in store.calendar)
+    numbers = {n.replace(",", "") for n in NUMBER_RE.findall(known)}
+    # "15분" does not back "15%", nor a date "12/14" "12억"; other units may sit in a table header
+    pairs = {(n.replace(",", ""), u.replace("％", "%")) for n, u in FIGURE_RE.findall(known)}
+    body = DOC_CITE_RE.sub(" ", MAIL_CITE_RE.sub(" ", text))
+    return list(dict.fromkeys(f"{n}{u}" for n, u in FIGURE_RE.findall(body)
+                              if ((n.replace(",", ""), u.replace("％", "%")) not in pairs if u in "%％억"
+                                  else n.replace(",", "") not in numbers)
+                              and not (len(n) == 1 and u == "개")))
+
+
+def how_to_read(sources: list[str], store: Store) -> str:
+    return ", ".join(f'read_email(email_id="{s}")' if store.get_email(s) else f'read_doc(path="{s}")' for s in sources)
+
+
+def repetitive(text: str) -> bool:
+    """True when the same point is pasted into 3+ sections (filler instead of analysis)."""
+    seen: dict[str, set[str]] = {}
+    section = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("#"):
+            section = s
+            continue
+        core = re.sub(r"\((?:출처|근거)[^)]*\)", "", s)
+        core = re.sub(r"^(?:[-*]|\d+[.)])\s*(?:\[[ x]\]\s*)?(?:결정할 것\s*:\s*)?", "", core).strip()
+        core = re.split(r"\s*(?:→|->|이 아직|가 아직|을 아직|를 아직)", core)[0].strip()[:14]
+        if len(core) >= 6 and section:
+            seen.setdefault(core, set()).add(section)
+    return sum(1 for secs in seen.values() if len(secs) >= 3) >= 2
+
+
+def briefing_problems(target: str, text: str, store: Store) -> list[str]:
+    ev = store.get_event(target)
+    if ev:
+        rel = related_sources(ev, store)
+    else:
+        rel = {"mails": [target] if store.get_email(target) else [], "notes": [], "docs": []}
+    wanted = rel["mails"] + rel["notes"] + rel["docs"]
+    read = read_sources(store)
+    unread = [s for s in wanted if s not in read]
+    if unread:  # nothing else is worth saying before the facts are read
+        return [f"{store.label(target)} 에 관한 자료를 아직 읽지 않았다. 먼저 {how_to_read(unread, store)} 를 호출하고, "
+                "읽은 내용의 사실과 숫자로 브리핑을 써라."]
+    out = []
+    fake = fake_citations(text, store)
+    if fake:
+        out.append(f"존재하지 않는 출처: {', '.join(fake)}. 쓸 수 있는 출처는 {', '.join(wanted) or target} 이다.")
+    cited = citations(text)
+    not_read = sorted(c for c in cited if c not in fake and c not in read and store.get_event(c) is None)
+    if not_read:
+        out.append(f"읽지 않은 출처를 인용했다: {', '.join(not_read)}. 이 회의의 출처는 {', '.join(wanted) or target} 이다.")
+    figures = ungrounded_figures(text, store)
+    if figures:
+        out.append(f"읽은 자료 어디에도 없는 숫자: {', '.join(figures)}. 자료에 적힌 숫자를 그대로 옮기고, 없으면 지워라.")
+    if not cited & set(wanted or [target]):
+        out.append(f"출처가 없다. 각 줄 끝에 출처를 괄호로 붙여라({', '.join(wanted) or target}).")
+    if ev:
+        words = event_keywords(ev, store.own_email)
+        if words and not any(w in text for w in words):
+            out.append("이 회의의 제목·참석자·회사를 언급하지 않는다(다른 회의 내용일 수 있다).")
+        if not ("리스크" in text and "결정" in text):
+            out.append("'## ⚠ 리스크·모순' 절과 '## 이번 회의에서 내릴 결정 → 추천 대응' 절이 있어야 한다.")
+        missing = [d for d in rel["docs"][:1] + rel["mails"] if d not in cited]
+        if missing:
+            out.append(f"읽은 자료 {', '.join(missing)} 의 내용이 브리핑에 없다. 상대가 요청한 항목마다 자료의 실제 답(숫자)을 적고 출처를 붙여라.")
+        if rel["docs"] and not FIGURE_RE.search(DOC_CITE_RE.sub(" ", text)):
+            out.append(f"구체적인 숫자가 하나도 없다. {rel['docs'][0]} 의 수치를 '## 숫자·자료' 절에 적어라.")
+    if repetitive(text):
+        out.append("여러 절에 같은 문장이 되풀이된다. 절마다 다른 내용을 써라: 리스크는 어긋나는 점, 결정은 선택지와 추천, 숫자는 실제 수치.")
+    return out
+
+
+def keep_grounded_lines(text: str, store: Store) -> tuple[str, int]:
+    """Last resort after MAX_WRITE_BOUNCES: drop the lines that cannot be backed, and say so in the file."""
+    kept, dropped = [], 0
+    read = read_sources(store)
+    for line in text.splitlines():
+        bad = (fake_citations(line, store) or ungrounded_figures(line, store)
+               or any(c not in read and store.get_event(c) is None for c in citations(line)))
+        if bad and not line.lstrip().startswith("#"):
+            dropped += 1
+        else:
+            kept.append(line)
+    return "\n".join(kept), dropped
+
+
+def guard_briefing(target: str, text: str, store: Store) -> tuple[str | None, str]:
+    """(refusal, text to save). Called by the file backend whenever the agent writes a briefing."""
+    if not store.in_scope(target) and store.scope_kind == "schedule":
+        return f"{store.label(target)} 는 이번 검토 대상이 아니다. 이 브리핑은 만들지 마라.", text
+    problems = briefing_problems(target, text, store)
+    if not problems:
+        store.audit("briefing_saved", target_id=target, sources=sorted(citations(text)))
+        return None, text
+    text = "\n".join(ln for ln in text.splitlines() if "이라고 쓴다" not in ln)  # template wording copied into the page
+    if any(a["kind"] == "briefing_saved" and a["target_id"] == target and not a.get("problems") for a in store.read_audit()):
+        return "브리핑 저장 안 됨. 검증을 통과한 브리핑이 이미 저장돼 있다. 다시 쓰지 말고 다음 할 일로 넘어가라.", text
+    before = [a for a in store.read_audit() if a["kind"] == "briefing_rejected" and a["target_id"] == target]
+    if len(before) < MAX_WRITE_BOUNCES:
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+        store.audit("briefing_rejected", target_id=target, problems=problems, digest=digest)
+        if before and before[-1].get("digest") == digest:  # stuck: a later self-check round retries in a fresh conversation
+            return "브리핑 저장 안 됨. 방금과 똑같은 내용이다. 이 브리핑은 지금 멈추고 다음 할 일로 넘어가라(나중에 다시 쓴다).", text
+        return "브리핑 저장 안 됨. " + " / ".join(problems) + " 고쳐서 write_file 을 다시 호출하라.", text
+    clean, dropped = keep_grounded_lines(text, store)
+    facts = [ln for ln in clean.splitlines() if citations(ln) and not ln.startswith("#")]
+    if len(facts) < 3:
+        store.audit("briefing_giveup", target_id=target, problems=problems)
+        return "브리핑 저장 안 됨(중단). 근거를 확인할 수 없다. 이 브리핑은 그만두고 다음 일로 넘어가라.", text
+    if dropped:
+        clean += f"\n\n> 자동 검증: 읽은 자료로 확인되지 않은 {dropped}줄을 뺐습니다.\n"
+    store.audit("briefing_saved", target_id=target, sources=sorted(citations(clean)), dropped_lines=dropped, problems=problems)
+    return None, clean

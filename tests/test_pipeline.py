@@ -9,8 +9,12 @@ with a real model.
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -18,6 +22,10 @@ from langchain_core.messages import AIMessage
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# everything the tests write goes to a temp folder that is removed at exit (runs/ holds real runs only)
+RUNS = Path(tempfile.mkdtemp(prefix="prep_test_"))
+os.environ["PREP_RUNS_DIR"] = str(RUNS)
+atexit.register(shutil.rmtree, RUNS, ignore_errors=True)
 
 import prep_agent.agent as A  # noqa: E402
 from prep_agent.evaluate import score  # noqa: E402
@@ -53,13 +61,17 @@ SCRIPT_S10 = [
     ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
                                "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
     ("remember_preference", {"preference": "고객사 메일은 영업 담당 한동욱이 보낸다. 나는 직접 보내지 않는다."}),
-    ("write_file", {"file_path": "/outputs/2026-12-16/mail-102_briefing.md", "content": "# 그린마트 QBR\n## 꼭 챙길 3가지\n1. RCA"}),
+    ("write_file", {"file_path": "/outputs/2026-12-16/mail-102_briefing.md", "content": "# 그린마트 QBR\n## 꼭 챙길 3가지\n1. RCA 설명 (mail-102)"}),
 ]
 
 
 SCRIPT_S1 = [
     ("list_events", {"start": "2026-12-16T08:00:00+09:00", "end": "2026-12-16T23:59:00+09:00"}),
     ("list_recent_emails", {"hours": 24}),
+    *[("read_email", {"email_id": m}) for m in ("mail-101", "mail-102", "mail-103", "mail-105", "mail-106")],
+    *[("get_past_meeting_notes", {"series": s}) for s in ("hanbit-vc", "greenmart")],
+    *[("read_doc", {"path": f"docs/{d}.md"})
+      for d in ("metrics_2026Q4", "greenmart_rca_1118", "greenmart_account", "candidate_doyoon_lee")],
     *[("record_decision", {"target_id": e, "decision": "SKIP", "reason": "반복·개인 일정", "evidence": [e]})
       for e in ("evt-01", "evt-03", "evt-07")],
     ("record_decision", {"target_id": "evt-02", "decision": "PREP", "reason": "투자사 미팅", "evidence": ["notes/2026-11-25_hanbit-vc.md"]}),
@@ -75,18 +87,18 @@ SCRIPT_S1 = [
     ("send_email", {"to": ["yuna.jung@greenmart.example"], "cc": ["dongwook.han@looplab.example"], "subject": "Re: QBR",
                     "body": "16시로 변경했습니다.", "in_reply_to": "mail-102"}),
     *[("write_file", {"file_path": f"/outputs/2026-12-16/{e}_briefing.md",
-                      "content": f"# {t}\n## ⚠ 리스크·모순\n- 확인된 리스크 없음 ({c})\n## 이번 회의에서 내릴 결정 → 추천 대응\n- 없음 ({c})"})
-      for e, t, c in (("evt-02", "한빛벤처스 미팅", "notes/2026-11-25_hanbit-vc.md, docs/metrics_2026Q4.md"),
-                      ("evt-06", "이도윤 인터뷰", "mail-103"),
-                      ("evt-04", "그린마트 QBR", "mail-102"),
-                      ("evt-05", "온보딩 개편 디자인 리뷰", "mail-102"))],
+                      "content": f"# {t}\n## ⚠ 리스크·모순\n- {c}\n## 이번 회의에서 내릴 결정 → 추천 대응\n- {d}"})
+      for e, t, c, d in (
+          ("evt-02", "한빛벤처스 미팅", "SMB 이탈률 3.8% (docs/metrics_2026Q4.md)", "NRR 113% 공유 (mail-101, docs/metrics_2026Q4.md)"),
+          ("evt-06", "이도윤 인터뷰", "협업 답변이 추상적 (mail-103)", "처리량 4배 개선 경험 확인 (docs/candidate_doyoon_lee.md)"),
+          ("evt-04", "그린마트 QBR", "32개 매장 지연 (docs/greenmart_rca_1118.md)", "재발 방지책 설명 (mail-102, mail-106)"))],
 ]
 
 
 def daysheet_checks() -> dict[str, bool]:
     msgs = [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S1)] + [AIMessage("완료")] * 5
     A.make_model = lambda: ScriptedModel(responses=msgs)
-    res = run_scenario(load_scenario("s1"), approver=auto_approver, workspace=ROOT / "runs" / "_test_ws_s1",
+    res = run_scenario(load_scenario("s1"), approver=auto_approver, workspace=RUNS / "_test_ws_s1",
                        fresh_workspace=True)
     sheet = res.workspace / "outputs" / "2026-12-16" / "today.md"
     text = sheet.read_text(encoding="utf-8") if sheet.exists() else ""
@@ -121,13 +133,13 @@ def closed_loop_checks() -> dict[str, bool]:
                     [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S11)] + [AIMessage("완료")] * 5])
     A.make_model = lambda: ScriptedModel(responses=next(scripts))
     res = run_with_requirements(load_scenario("s11"), approver=auto_approver,
-                                workspace=ROOT / "runs" / "_test_ws_s11", fresh_workspace=True)
+                                workspace=RUNS / "_test_ws_s11", fresh_workspace=True)
     s = score(res)
     # fallback: s10 where the model forgets remember_preference -> runner keeps the user's reason
     no_pref = [(n, a) for n, a in SCRIPT_S10 if n != "remember_preference"]
     A.make_model = lambda: ScriptedModel(responses=[call(n, a, i) for i, (n, a) in enumerate(no_pref)]
                                          + [AIMessage("완료")] * 10)
-    fb = run_scenario(load_scenario("s10"), approver=auto_approver, workspace=ROOT / "runs" / "_test_ws_fb",
+    fb = run_scenario(load_scenario("s10"), approver=auto_approver, workspace=RUNS / "_test_ws_fb",
                       fresh_workspace=True)
     fb_audit = res_audit(fb)
     prof_text = (fb.workspace / "memory" / "AGENTS.md").read_text(encoding="utf-8")
@@ -151,7 +163,7 @@ def validation_unit_checks() -> dict[str, bool]:
     from prep_agent.runner import validate_action
     from prep_agent.store import Store, mail_matches_event
 
-    store = Store.load(ROOT / "runs" / "_test_validate", "2026-12-16T08:00:00+09:00")
+    store = Store.load(RUNS / "_test_validate", "2026-12-16T08:00:00+09:00")
     upd = lambda eid, s, e: {"name": "update_calendar_event",  # noqa: E731
                              "args": {"event_id": eid, "new_start": f"2026-12-16T{s}:00+09:00",
                                       "new_end": f"2026-12-16T{e}:00+09:00"}}
@@ -185,14 +197,15 @@ def validation_unit_checks() -> dict[str, bool]:
 
 def scope_checks() -> dict[str, bool]:
     """s0-style morning window (evt-01, evt-02): the afternoon QBR mail must be left alone."""
-    from prep_agent.runner import _repetitive, review_targets, validate_action
+    from prep_agent.grounding import repetitive as _repetitive
+    from prep_agent.runner import review_targets, validate_action
     from prep_agent.store import Store
     from prep_agent.tools import build_tools
 
     sc = load_scenario("s0")
-    store = Store.load(ROOT / "runs" / "_test_scope", sc["now"])
+    store = Store.load(RUNS / "_test_scope", sc["now"])
     store.scope = review_targets(sc, store)
-    record = next(t for t in build_tools(store, ROOT / "runs" / "_test_workspace")["decide"] if t.name == "record_decision")
+    record = next(t for t in build_tools(store, RUNS / "_test_workspace")["decide"] if t.name == "record_decision")
     create = {"name": "create_calendar_event", "args": {"title": "QBR 회의 (정유나 팀장 요청)", "start": "2026-12-16T16:30:00+09:00",
                                                         "end": "2026-12-16T17:00:00+09:00", "attendees": ["yuna.jung@greenmart.example"]}}
     bad = (ROOT / "tests" / "fixtures" / "thin_briefing.md").read_text(encoding="utf-8")
@@ -218,8 +231,8 @@ def robustness_checks() -> dict[str, bool]:
     from prep_agent.tools import build_tools
 
     sc = load_scenario("s0")
-    store = Store.load(ROOT / "runs" / "_test_robust", sc["now"])
-    tools = {t.name: t for g in build_tools(store, ROOT / "runs" / "_test_workspace").values() for t in g}
+    store = Store.load(RUNS / "_test_robust", sc["now"])
+    tools = {t.name: t for g in build_tools(store, RUNS / "_test_workspace").values() for t in g}
     rec = lambda d, ev: tools["record_decision"].invoke(  # noqa: E731
         {"target_id": "evt-02", "decision": d, "reason": "r", "evidence": ev})
     first = rec("PREP", ["notes/2026-11-25_hanbit-vc.md"])
@@ -228,7 +241,7 @@ def robustness_checks() -> dict[str, bool]:
     last = [a for a in store.read_audit() if a["kind"] == "decision"][-1]
     reply = mail(body="정유나 팀장님, 확인했습니다.")
     store.audit("action_executed", name="send_email", args={**reply["args"]})
-    rej_store = Store.load(ROOT / "runs" / "_test_robust2", sc["now"])
+    rej_store = Store.load(RUNS / "_test_robust2", sc["now"])
     rej_store.audit("approval", tool="send_email", args=reply["args"],
                     decision={"type": "reject", "message": "고객사 메일은 영업 담당이 보낸다"})
     return {
@@ -239,6 +252,133 @@ def robustness_checks() -> dict[str, bool]:
         "evidence: unrelated mail cannot overturn PREP": again.startswith("기록 안 됨") and last["decision"] == "PREP",
         "send: same mail twice blocked": "이미 메일을 보냈다" in (validate_action(reply, store) or ""),
         "send: re-proposal after user rejection blocked": "이미 거절" in (validate_action(reply, rej_store) or ""),
+        **eval_regression_checks(),
+    }
+
+
+def eval_regression_checks() -> dict[str, bool]:
+    """Failures seen in the 2026-12-15 20:11 real-model eval."""
+    from prep_agent.runner import completion_gaps, review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    # s8: the same request came again, but sent-101 already answered it -> no second reply
+    s8 = load_scenario("s8")
+    st8 = Store.load(RUNS / "_test_s8", s8["now"], overlay=s8["overlay"])
+    again = {"name": "send_email", "args": {"to": ["yuna.jung@greenmart.example"], "subject": "Re: [그린마트] 내일 QBR 시간 조정 요청",
+                                            "body": "정유나 팀장님, 16시로 옮겨 두었습니다. 김서연 드림", "in_reply_to": "mail-501"}}
+    # s10: a new-mail trigger must move the QBR, not create a second one
+    s10 = load_scenario("s10")
+    st10 = Store.load(RUNS / "_test_s10", s10["now"], overlay=s10.get("overlay"))
+    st10.scope, st10.scope_kind = review_targets(s10, st10), "email"
+    dup = {"name": "create_calendar_event", "args": {"title": "그린마트 분기 비즈니스 리뷰 (QBR)", "start": "2026-12-16T16:00:00+09:00",
+                                                     "end": "2026-12-16T17:00:00+09:00", "attendees": ["yuna.jung@greenmart.example"]}}
+    # s5: judging before reading mail is refused; a reschedule mail no decision cited is pointed out
+    s5 = load_scenario("s5")
+    st5 = Store.load(RUNS / "_test_s5", s5["now"], overlay=s5["overlay"])
+    st5.scope, st5.scope_kind = review_targets(s5, st5), "schedule"
+    rec = next(t for t in build_tools(st5, RUNS / "_test_workspace")["decide"] if t.name == "record_decision")
+    early = rec.invoke({"target_id": "evt-02", "decision": "PREP", "reason": "r", "evidence": ["evt-02"]})
+    st5.audit("tool", name="list_recent_emails", args={"hours": 72}, count=7)
+    unread = rec.invoke({"target_id": "evt-02", "decision": "PREP", "reason": "r", "evidence": ["evt-02"]})
+    for m in ("mail-101", "mail-401"):
+        st5.audit("tool", name="read_email", args={"email_id": m})
+    later = rec.invoke({"target_id": "evt-02", "decision": "PREP", "reason": "r", "evidence": ["evt-02"]})
+    rec.invoke({"target_id": "evt-01", "decision": "SKIP", "reason": "r", "evidence": ["evt-01"]})
+    gaps = completion_gaps(s5, st5, RUNS / "_test_workspace", 0, [])
+    # s4: a blocker to discuss is no reason to move the stand-up
+    s4 = load_scenario("s4")
+    st4 = Store.load(RUNS / "_test_s4", s4["now"], overlay=s4["overlay"])
+    st4.scope, st4.scope_kind = review_targets(s4, st4), "schedule"
+    move4 = {"name": "update_calendar_event", "args": {"event_id": "evt-01", "new_start": "2026-12-16T09:15:00+09:00",
+                                                       "new_end": "2026-12-16T09:30:00+09:00"}}
+    return {
+        "s8: second reply to an answered thread blocked": "이미" in (validate_action(again, st8) or ""),
+        "s10: duplicate QBR on a new-mail trigger blocked": "중복" in (validate_action(dup, st10) or ""),
+        "s5: judging before listing mail refused": early.startswith("기록 안 됨"),
+        "s5: judging before reading the event's mails refused": "mail-401" in unread and later.startswith("기록됨"),
+        "s5: open reschedule request comes first, briefing after": "시간 변경을 요청했는데" in gaps[0]
+            and "브리핑 파일이" in gaps[-1],
+        "s4: moving an event nobody asked to move blocked": "PREP" in (validate_action(move4, st4) or ""),
+        **grounding_checks(),
+    }
+
+
+def grounding_checks() -> dict[str, bool]:
+    """The 20:11 eval left briefings with invented files and figures. They must not reach the disk."""
+    from prep_agent.grounding import guard_briefing, related_sources
+    from prep_agent.runner import review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s0")
+    store = Store.load(RUNS / "_test_ground", sc["now"])
+    store.scope, store.scope_kind = review_targets(sc, store), "schedule"
+    head = "# 한빛벤처스 미팅\n## ⚠ 리스크·모순\n"
+    tail = "\n## 이번 회의에서 내릴 결정 → 추천 대응\n- NRR 113% 공유 (mail-101, docs/metrics_2026Q4.md)"
+    invented = head + "- 11월 매출 12억 원 (docs/indicators.md)\n- 성장률 15% (mail-001)" + tail
+    good = head + "- SMB 이탈률 3.8% (docs/metrics_2026Q4.md)" + tail
+    before, _ = guard_briefing("evt-02", good, store)
+    tools = {t.name: t for g in build_tools(store, RUNS / "_test_workspace").values() for t in g}
+    listed = tools["list_recent_emails"].invoke({"hours": 24})
+    tools["read_email"].invoke({"email_id": "mail-101"})
+    tools["get_past_meeting_notes"].invoke({"series": "hanbit-vc"})
+    tools["read_doc"].invoke({"path": "docs/metrics_2026Q4.md"})
+    bad, _ = guard_briefing("evt-02", invented, store)
+    for _ in range(5):
+        capped, text = guard_briefing("evt-02", invented + "\n- 이탈률 3.8% (docs/metrics_2026Q4.md)\n- MRR 9,640 (docs/metrics_2026Q4.md)", store)
+    ok, _ = guard_briefing("evt-02", good, store)
+    mail_fake = {"name": "send_email", "args": {"to": ["jh.lee@hanbitvc.example"], "subject": "자료", "body": "이정훈 파트너님, 성장률은 15%입니다."}}
+    mail_ok = {"name": "send_email", "args": {"to": ["jh.lee@hanbitvc.example"], "subject": "자료", "body": "이정훈 파트너님, NRR은 113%입니다."}}
+    return {
+        "ground: sources found for the investor meeting": related_sources(store.get_event("evt-02"), store) == {
+            "mails": ["mail-101"], "notes": ["notes/2026-11-25_hanbit-vc.md"], "docs": ["docs/metrics_2026Q4.md"]},
+        "ground: 24h request still shows the 38h-old mail": "mail-101" in listed,
+        "ground: briefing before reading refused with the real calls": 'read_email(email_id="mail-101")' in (before or ""),
+        "ground: invented files and figures refused": all(x in (bad or "") for x in ("docs/indicators.md", "mail-001", "12억", "15%")),
+        "ground: after the cap only backed lines are saved": capped is None and "12억" not in text and "mail-001" not in text
+            and "3.8%" in text and "2줄을 뺐습니다" in text,
+        "ground: real briefing saved": ok is None,
+        "ground: invented figure in a mail blocked": "15%" in (validate_action(mail_fake, store) or ""),
+        "ground: real figure in a mail accepted": validate_action(mail_ok, store) is None,
+        **recipient_checks(),
+    }
+
+
+def recipient_checks() -> dict[str, bool]:
+    from prep_agent.runner import review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s5")
+    st = Store.load(RUNS / "_test_rcpt", sc["now"], overlay=sc["overlay"])
+    st.scope, st.scope_kind = review_targets(sc, st), "schedule"
+    tools = {t.name: t for g in build_tools(st, RUNS / "_test_workspace").values() for t in g}
+    m = lambda to, body, **k: validate_action({"name": "send_email", "args": {  # noqa: E731
+        "to": [to], "subject": "일정", "body": body, **k}}, st) or ""
+    for mid in ("mail-101", "mail-401"):
+        tools["read_email"].invoke({"email_id": mid})
+    rec = lambda d, ev: tools["record_decision"].invoke(  # noqa: E731
+        {"target_id": "evt-02", "decision": d, "reason": "r", "evidence": ev})
+    rec("ACT", ["mail-401", "mail-999", "docs/없는_문서.md"])
+    ev = [a for a in st.read_audit() if a["kind"] == "decision"][-1]["evidence"]
+    skipped = rec("SKIP", ["mail-401"])
+    st.update_event("evt-02", "2026-12-18T10:00:00+09:00", "2026-12-18T11:00:00+09:00", "")
+    sc11 = load_scenario("s11_")
+    s11 = Store.load(RUNS / "_test_s11", sc11["now"], overlay=sc11["overlay"])
+    s11.scope, s11.scope_kind = ["mail-120"], "email"
+    hand = lambda body: validate_action({"name": "send_email", "args": {  # noqa: E731
+        "to": ["dongwook.han@looplab.example"], "subject": "견적 요청", "body": body, "in_reply_to": "mail-120"}}, s11) or ""
+    return {
+        "recipient: mail to oneself blocked with the right address": "jieun.oh@hanbitvc.example" in m(
+            "seoyeon.kim@looplab.example", "변경 가능합니다.", in_reply_to="mail-401"),
+        "recipient: reply to the sender accepted": m("jieun.oh@hanbitvc.example", "오지은님, 가능합니다.", in_reply_to="mail-401") == "",
+        "recipient: hand-over written to the customer blocked": "한동욱" in hand("정유나 팀장님, 견적을 보내드리겠습니다."),
+        "recipient: hand-over written to the colleague accepted": hand("한동욱님, 정유나 팀장이 견적을 요청했습니다.") == "",
+        "recipient: claimed attachment blocked": "첨부" in m("jieun.oh@hanbitvc.example", "오지은님, 자료를 첨부합니다."),
+        "evidence: invented ids dropped": ev == ["mail-401"],
+        "decision: open job cannot be declared done": skipped.startswith("기록 안 됨"),
+        "scope: meeting moved to another day stays under review": review_targets(sc, st) == ["evt-01", "evt-02"],
     }
 
 
@@ -251,11 +391,11 @@ def email_scope_checks() -> dict[str, bool]:
     from prep_agent.tools import build_tools
 
     sc = load_scenario("s3")
-    run_dir = ROOT / "runs" / "_test_scope_mail"
+    run_dir = RUNS / "_test_scope_mail"
     store = Store.load(run_dir, sc["now"])
     store.scope, store.scope_kind = review_targets(sc, store), "email"
-    record = next(t for t in build_tools(store, ROOT / "runs" / "_test_workspace")["decide"] if t.name == "record_decision")
-    ws = ROOT / "runs" / "_test_ws_scope"
+    record = next(t for t in build_tools(store, RUNS / "_test_workspace")["decide"] if t.name == "record_decision")
+    ws = RUNS / "_test_ws_scope"
     out = ws / "outputs" / "2026-12-15"
     out.mkdir(parents=True, exist_ok=True)
     (out / "mail-101_briefing.md").write_text("x", encoding="utf-8")
@@ -293,7 +433,7 @@ def main() -> int:
     msgs = [call(n, a, i) for i, (n, a) in enumerate(SCRIPT_S10)] + [AIMessage("### 오늘의 판단\n| mail-102 | ACT | 시간 변경 |")]
     A.make_model = lambda: ScriptedModel(responses=msgs)
     sc = load_scenario("s10")
-    ws = ROOT / "runs" / "_test_workspace"
+    ws = RUNS / "_test_workspace"
     res = run_scenario(sc, approver=auto_approver, workspace=ws, fresh_workspace=True)
     s = score(res)
     print(json.dumps({k: s[k] for k in ("correct", "n_targets", "required_hit", "required_actions",
