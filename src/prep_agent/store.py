@@ -52,6 +52,7 @@ class Store:
     # schedule triggers: the event ids under review (None = no scope limit, e.g. email triggers)
     scope: list[str] | None = None
     scope_kind: str | None = None  # "schedule" (events in a window) or "email" (the trigger mail)
+    mail_rules: list[dict[str, str]] = field(default_factory=list)  # from the user's rejections, see runner.mail_rules_from
     active_prefs: str = ""  # preferences the user added to the profile (may allow sending ahead)
     # events outside the scope that validation itself suggested moving (to clear a clash)
     knock_on: set[str] = field(default_factory=set)

@@ -199,6 +199,13 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
             if done:  # an action was approved for this mail; the decision must match the record
                 problem = (f"{store.label(target_id)} 때문에 이번 실행에서 이미 행동했다({', '.join(done)}). 일부 제안이 거절됐어도 판단은 ACT 다. "
                            "판단을 바꾸지 말고 여기서 마쳐라.")
+        routine = store.get_event(target_id)
+        if not problem and decision != "SKIP" and routine and routine.get("recurring") and target_id not in store.knock_on:
+            own_dom = "@" + (store.own_email or "@").split("@")[-1]
+            internal = all(a["email"].lower().endswith(own_dom) for a in routine["attendees"] if a.get("email"))
+            if internal and not recent_mails_about(routine, store):  # a colleague's mail about something else is no reason
+                problem = (f"{store.label(target_id)} 는 반복되는 사내 일정이고, 이 일정을 직접 다룬 최근 메일이 없다. 같은 동료가 보낸 다른 주제의 "
+                           "메일은 근거가 아니다. 프로필 원칙대로 SKIP 으로 기록하라.")
         if not problem and decision == "SKIP" and store.get_event(target_id):
             # "already handled" must be true: a small model drops a job by declaring it done
             prior_open = next((a["decision"] for a in reversed(store.read_audit())

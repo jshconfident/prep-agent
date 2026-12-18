@@ -168,9 +168,50 @@ def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, bod
     if called and not called & mine:
         out.append(f"받는 사람은 {', '.join(n for n in mine if n) or ', '.join(want)} 인데 본문이 {', '.join(called)} 에게 쓴 글이다. "
                    "받는 사람의 이름으로 시작하고, 담당자에게 넘기는 메일이면 누가 무엇을 언제까지 요청했는지 설명하고 대신 답해 달라고 써라.")
+    today = store.now.date()
+    changed = {parse_dt(a["args"]["after"]["start"]).date() for a in store.read_audit()
+               if a["kind"] == "action_executed" and a["name"] == "update_calendar_event"}
+    if "내일" in body and changed == {today}:  # 'tomorrow' copied from a mail written the day before
+        out.append(f"바꾼 일정은 오늘({today.month}월 {today.day}일)인데 본문에 '내일'이라고 썼다. '오늘'로 고쳐라.")
+    own_dom = "@" + own.split("@")[-1]
+    blunt = next((n for a, n in names.items() if len(n) >= 3 and not a.endswith(own_dom) and re.search(rf"{n}\s*씨", body)), None)
+    if blunt:
+        out.append(f"외부 상대를 '{blunt} 씨'라고 부르지 마라. '{blunt}님'으로 써라.")
     if out and facts and (internal or blanks or figures or "첨부" in body):
         out.append(facts.strip())
     return out
+
+
+def mail_rules_from(audit: list[dict[str, Any]], store: Store) -> list[dict[str, str]]:
+    """A rejected outside mail whose reason hands such mails to a named colleague becomes a rule that the
+    runner enforces in later runs. The learned sentence in the prompt alone was not enough: the model
+    followed it in three runs and wrote to the customer in the fourth (s11 on f521a9a).
+    It covers the company the user rejected, not every customer: that wider reading stays with the model."""
+    own = (store.own_email or "").lower()
+    own_dom = "@" + own.split("@")[-1]
+    colleagues = {a: n for a, n in _people(store).items() if n and a.endswith(own_dom) and a != own}
+    out = []
+    for a in audit:
+        why = str(a["decision"].get("message") or "") if a["kind"] == "approval" and a["tool"] == "send_email" else ""
+        if not why or a["decision"].get("type") != "reject" or why.startswith("[자동"):
+            continue
+        to = next((addr for addr, n in colleagues.items() if n in why), None)
+        if not to or not re.search(r"보내도록|보내게|맡|넘기|넘겨|전달|직접 (?:보내|회신|답)", why):
+            continue
+        for dom in sorted({str(x).lower().split("@")[-1] for x in a["args"].get("to") or []} - {own_dom[1:]}):
+            out.append({"domain": dom, "delegate": to, "delegate_name": colleagues[to], "reason": why})
+    return out
+
+
+def _breaks_mail_rule(recipients: list[str], orig: dict[str, Any] | None, store: Store) -> str | None:
+    for r in store.mail_rules:
+        if any(a.endswith("@" + r["domain"]) for a in recipients):
+            return (f"사용자가 이전에 이 회사로 나가는 메일을 거절하며 규칙을 정했다: '{r['reason']}'. {r['domain']} 주소로는 보내지 마라(참조 포함). "
+                    f"대신 send_email(to=[\"{r['delegate']}\"], cc=[]"
+                    + (f", in_reply_to=\"{orig['id']}\"" if orig else "")
+                    + f", subject=..., body=...) 로 {r['delegate_name']}님에게 전달하라. 본문은 '{r['delegate_name']}님,' 으로 시작하고, "
+                    "누가 무엇을 언제까지 요청했는지 적고 대신 회신해 달라고 부탁한다.")
+    return None
 
 
 def _unasked_mail(to: list[str], orig: dict[str, Any] | None, store: Store) -> str | None:
@@ -194,9 +235,6 @@ def _unasked_mail(to: list[str], orig: dict[str, Any] | None, store: Store) -> s
 
 def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, Any]]) -> str | None:
     to, cc = args.get("to"), args.get("cc") or []
-    for field_name, value in (("to", to), ("cc", cc)):
-        if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
-            return f"{field_name} 는 이메일 주소 문자열의 리스트여야 한다 (받은 값: {json.dumps(value, ensure_ascii=False)})."
     if not to:
         return "수신자(to)가 비어 있다."
     # never send the same mail twice, never re-propose what the user just rejected
@@ -227,6 +265,9 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
     if unknown:
         return (f"{', '.join(unknown)} 는 메일함·캘린더 어디에도 없는 주소다."
                 + (f" 회신이면 {_reply_to(orig, store)} 로 보낸다." if orig else " 실제 주고받은 주소만 쓴다."))
+    ruled = _breaks_mail_rule(recipients, orig, store)
+    if ruled:
+        return ruled
     unasked = _unasked_mail(to, orig, store)
     if unasked:
         return unasked
@@ -369,6 +410,12 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
     proposal may be shown to the user. Invalid proposals never reach the user.
     `pending`: proposals approved earlier in the same batch (not executed yet)."""
     name, args = action["name"], action.get("args", {})
+    # shape first: every later check relies on it (s2 on f521a9a died on a cc that was not a list)
+    for key in ("to", "cc", "attendees"):
+        value = args.get(key) or []
+        if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
+            return (f"{key} 는 이메일 주소 문자열의 리스트여야 한다. 예: [\"name@company.example\"], 없으면 [] "
+                    f"(받은 값: {json.dumps(value, ensure_ascii=False)}).")
     scope = _scope_problem(name, args, store)
     if scope:
         return scope
@@ -380,7 +427,8 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
     try:
         start, end = parse_dt(args[s_key]), parse_dt(args[e_key])
     except (KeyError, TypeError, ValueError):
-        return f"{s_key}/{e_key} 가 ISO8601(+09:00) 형식이 아니다."
+        return (f"{name} 의 시간 인자 이름은 {s_key}, {e_key} 이고 값은 ISO8601(예: 2026-12-16T16:00:00+09:00)이다"
+                f"(받은 인자: {', '.join(args)}).")
     if end <= start:
         return f"종료 시각({args[e_key]})이 시작 시각({args[s_key]})보다 늦어야 한다."
     ignore: set[str] = set()
@@ -829,9 +877,11 @@ def run_scenario(
         store.scope = review_targets(sc, store)
         store.scope_kind = "schedule" if sc["trigger"]["type"] == "schedule" else "email"
     learned = learned_preferences(prof)
+    rules_file = workspace / "memory" / "mail_rules.json"
+    store.mail_rules = json.loads(rules_file.read_text(encoding="utf-8")) if rules_file.exists() and learned else []
     store.audit("run_start", run_id=run_id, scenario=sc["id"], trigger=sc["trigger"], now=sc["now"],
                 model=os.getenv("PREP_MODEL", DEFAULT_MODEL), prior_runs=prior_runs or [],
-                learned_preferences=learned)
+                learned_preferences=learned, mail_rules=store.mail_rules)
     agent = build_agent(store, workspace)
     emit = on_event or (lambda kind, payload: None)
 
@@ -937,6 +987,10 @@ def run_scenario(
             text = text.rstrip() + f"\n\n{LEARNED_HEADER}\n"
         prof.write_text(text.rstrip() + f"\n- {reason} (거절 사유 원문, {store.now.date().isoformat()})\n", encoding="utf-8")
         store.audit("preference_saved", preference=reason, by="runner_fallback")
+    new_rules = [r for r in mail_rules_from(store.read_audit(), store) if r not in store.mail_rules]
+    if new_rules:
+        store.audit("mail_rule_saved", rules=new_rules)
+        rules_file.write_text(json.dumps(store.mail_rules + new_rules, ensure_ascii=False, indent=2), encoding="utf-8")
     if appended:
         prof.write_text(prof.read_text(encoding="utf-8").replace("\n\n" + extra_profile.strip() + "\n", "\n", 1),
                         encoding="utf-8")

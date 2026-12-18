@@ -44,6 +44,8 @@ def write_trace(run_dir: Path) -> Path:
     if start.get("learned_preferences"):
         L.append("- 실행 시작 시 메모리에 있던 학습된 선호:")
         L += [f"  {line}" for line in start["learned_preferences"].splitlines()]
+        L += [f"  - 승인 전 검증이 강제하는 규칙: {r['domain']} 로는 보내지 않고 {r['delegate_name']}({r['delegate']})에게 전달"
+              for r in start.get("mail_rules", [])]
     aborted = [a for a in audit if a["kind"] == "run_aborted"]
     if aborted:
         L.append(f"- ⚠ 중단: {aborted[0]['reason']} — 그 시점까지의 기록")

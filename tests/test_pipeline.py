@@ -353,6 +353,9 @@ def grounding_checks() -> dict[str, bool]:
         **citation_checks(),
         **corrected_mail_checks(),
         **real_content_checks(),
+        **learned_rule_checks(),
+        **routine_meeting_checks(),
+        **mail_shape_checks(),
     }
 
 
@@ -416,6 +419,79 @@ def act_without_action_found() -> bool:
     done = [{"name": "update_calendar_event", "args": {"event_id": e}} for e in ("evt-04", "evt-05")]
     asked = [g for g in completion_gaps(sc, s, RUNS / "_test_workspace", _t.time(), done, "") if "제안한 외부 행동이 없고" in g]
     return len(asked) == 1 and "evt-06" in asked[0]
+
+
+def learned_rule_checks() -> dict[str, bool]:
+    """s11 on f521a9a: the learned preference was in the prompt, yet the model wrote to the customer."""
+    from prep_agent.runner import run_with_requirements, validate_action
+
+    direct = ("send_email", {"to": ["yuna.jung@greenmart.example"], "cc": ["dongwook.han@looplab.example"], "subject": "Re: 견적",
+                             "body": "정유나님, 견적을 준비하겠습니다.", "in_reply_to": "mail-120"})
+    steps = [SCRIPT_S11[0], SCRIPT_S11[1], direct, SCRIPT_S11[2]]
+    scripts = iter([[call(n, a, i) for i, (n, a) in enumerate(s)] + [AIMessage("완료")] * 9 for s in (SCRIPT_S10, steps)])
+    A.make_model = lambda: ScriptedModel(responses=next(scripts))
+    res = run_with_requirements(load_scenario("s11"), approver=auto_approver, workspace=RUNS / "_test_ws_rule", fresh_workspace=True)
+    audit = res_audit(res)
+    sent = [a["args"]["to"] for a in audit if a["kind"] == "action_executed" and a["name"] == "send_email"]
+    # the control run has no rule: the same mail is fine there
+    from prep_agent.store import Store
+    sc = load_scenario("s11c")
+    plain = Store.load(RUNS / "_test_rule_none", sc["now"], overlay=sc["overlay"])
+    plain.scope, plain.scope_kind = ["mail-120"], "email"
+    return {
+        "rule: learned rejection enforced in the next run": any(
+            a["kind"] == "validation_reject" and "dongwook.han" in a["problem"] for a in audit) and sent == [["dongwook.han@looplab.example"]],
+        "rule: shown in the trace": "강제하는 규칙" in (res.run_dir / "trace.md").read_text(encoding="utf-8"),
+        "rule: no rule without a rejection (s11c)": validate_action({"name": direct[0], "args": direct[1]}, plain) is None,
+        "rule: other companies unaffected": audit[0]["mail_rules"] != [] and all(
+            r["domain"] == "greenmart.example" for r in audit[0]["mail_rules"]),
+    }
+
+
+def mail_shape_checks() -> dict[str, bool]:
+    from prep_agent.runner import review_targets, validate_action
+    from prep_agent.store import Store
+
+    sc = load_scenario("s2")
+    s2 = Store.load(RUNS / "_test_shape", sc["now"], overlay=sc["overlay"])
+    s2.scope, s2.scope_kind = ["mail-201"], "email"
+    bad = lambda **k: validate_action({"name": "send_email", "args": {  # noqa: E731
+        "to": ["jh.lee@hanbitvc.example"], "subject": "통화", "body": "이정훈님, 15시에 통화 가능합니다.", "in_reply_to": "mail-201", **k}}, s2) or ""
+    sc1 = load_scenario("s1")
+    s1 = Store.load(RUNS / "_test_today", sc1["now"])
+    s1.scope, s1.scope_kind = review_targets(sc1, s1), "schedule"
+    done = s1.update_event("evt-04", "2026-12-16T16:00:00+09:00", "2026-12-16T17:00:00+09:00", "")
+    s1.audit("action_executed", name="update_calendar_event", args=done)
+    qbr = lambda body: validate_action({"name": "send_email", "args": {"to": ["yuna.jung@greenmart.example"], "subject": "Re: QBR",  # noqa: E731
+                                        "body": body, "in_reply_to": "mail-102"}}, s1) or ""
+    return {
+        "shape: cc that is not a list is explained, not a crash (s2)": all("리스트" in bad(cc=c) for c in ({"a": 1}, "x@y.example", [{"email": "x"}])),
+        "shape: proper mail passes": bad(cc=[]) == "",
+        "mail: 'tomorrow' for a meeting moved today blocked": "오늘" in qbr("정유나님, 내일 16시로 조정하겠습니다."),
+        "mail: outsider addressed as '씨' blocked": "정유나님" in qbr("정유나 씨, 오늘 16시로 조정하겠습니다."),
+        "mail: right day and address pass": qbr("정유나님, 오늘 16시로 조정하겠습니다.") == "",
+    }
+
+
+def routine_meeting_checks() -> dict[str, bool]:
+    """s9 on f521a9a: the stand-up got a briefing because of a colleague's mail about another topic."""
+    from prep_agent.runner import review_targets
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    def decide(name: str, mails: list[str], ev: str) -> str:
+        sc = load_scenario(name)
+        st = Store.load(RUNS / f"_test_routine_{name}", sc["now"], overlay=sc.get("overlay"))
+        st.scope, st.scope_kind = review_targets(sc, st), "schedule"
+        tools = {t.name: t for g in build_tools(st, RUNS / "_test_workspace").values() for t in g}
+        for m in mails:
+            tools["read_email"].invoke({"email_id": m})
+        return tools["record_decision"].invoke({"target_id": "evt-01", "decision": "PREP", "reason": "r", "evidence": [ev]})
+
+    return {
+        "routine: unrelated colleague mail is no reason to prepare": "SKIP" in decide("s9", ["mail-105"], "mail-105"),
+        "routine: mail about the stand-up still is (s4)": decide("s4", ["mail-301"], "mail-301").startswith("기록됨"),
+    }
 
 
 def style_cap_ok(st, page: str) -> bool:
