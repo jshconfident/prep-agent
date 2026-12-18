@@ -118,6 +118,15 @@ def _recipient_problem(to: list[str], orig: dict[str, Any] | None, store: Store)
 PLACEHOLDER_RE = re.compile(r"\[[^\]\n]*(?:링크|첨부|입력|삽입|기입|이름|수치|자료|여기)[^\]\n]*\]")
 
 
+def _echoed(body: str, original: str) -> str | None:
+    """A sentence of the reply that ends exactly like one of the sender's ('...꼭 듣고 싶습니다')."""
+    tail = lambda s: re.sub(r"[^가-힣A-Za-z0-9]", "", s)[-7:]  # noqa: E731
+    polite = re.compile(r"감사|부탁|안녕|바랍니다|드립니다")
+    cut = lambda s: [x.strip() for x in re.split(r"[.!?\n]+", s) if re.search(r"(?:니다|까요|세요|데요)$", x.strip())]  # noqa: E731
+    theirs = {tail(s) for s in cut(original) if len(tail(s)) == 7 and not polite.search(s[-12:])}
+    return next((s for s in cut(body) if tail(s) in theirs), None)
+
+
 def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, body: str, store: Store) -> list[str]:
     """Everything wrong with the wording, in one answer: told one thing at a time, a small model
     used up its tries on three separate fixes and the finished mail was thrown away (s9)."""
@@ -136,6 +145,9 @@ def _text_problems(to: list[str], orig: dict[str, Any] | None, subject: str, bod
     if internal:
         out.append(f"본문에 내부 문서 경로나 id({', '.join(internal)})가 있다. 받는 사람은 열 수 없고 밖으로 나가면 안 된다. "
                    "경로 대신 문서를 read_doc 로 읽어 실제 내용과 숫자를 적어라.")
+    echoed = _echoed(body, orig["body"]) if orig else None
+    if echoed:
+        out.append(f"'{echoed}' 는 상대가 우리에게 쓴 문장이다. 되돌려 보내지 말고 그 줄을 빼거나 우리 쪽 답으로 바꿔라.")
     blanks = PLACEHOLDER_RE.findall(body)
     if blanks:
         out.append(f"채우지 않은 자리({', '.join(dict.fromkeys(blanks))})가 있다. 실제 내용을 적거나 그 줄을 빼라.")

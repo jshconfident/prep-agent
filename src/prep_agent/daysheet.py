@@ -21,6 +21,14 @@ def _hm(s: str) -> str:
     return s[11:16]
 
 
+def _moved(before: dict[str, str], after: dict[str, str]) -> tuple[str, str]:
+    """Start before and after; the date is shown when the meeting went to another day."""
+    if before["start"][:10] == after["start"][:10]:
+        return _hm(before["start"]), _hm(after["start"])
+    md = lambda s: f"{int(s[5:7])}/{int(s[8:10])} {_hm(s)}"  # noqa: E731
+    return md(before["start"]), md(after["start"])
+
+
 def write_daysheet(sc: dict[str, Any], store: Store, workspace: Path, targets: list[str],
                    proposed: list[dict[str, Any]], outputs: list[str]) -> str | None:
     t = sc["trigger"]
@@ -46,7 +54,8 @@ def write_daysheet(sc: dict[str, Any], store: Store, workspace: Path, targets: l
         d = decisions.get(eid)
         if eid in changes:
             c = changes[eid]
-            when = f"~~{_hm(c['before']['start'])}~~ → **{_hm(c['after']['start'])}~{_hm(c['after']['end'])}**"
+            old, new = _moved(c["before"], c["after"])
+            when = f"~~{old}~~ → **{new}~{_hm(c['after']['end'])}**"
         else:
             when = f"{_hm(ev['start'])}~{_hm(ev['end'])}"
         brief = next((o for o in outputs if is_briefing_for(o, eid)), None)
@@ -67,16 +76,16 @@ def write_daysheet(sc: dict[str, Any], store: Store, workspace: Path, targets: l
         L += ["## 바뀐 일정", ""]
         for eid, c in changes.items():
             ev = store.get_event(eid)
-            L.append(f"- {ev['title']}: {_hm(c['before']['start'])}~{_hm(c['before']['end'])} → "
-                     f"{_hm(c['after']['start'])}~{_hm(c['after']['end'])}")
+            old, new = _moved(c["before"], c["after"])
+            L.append(f"- {ev['title']}: {old}~{_hm(c['before']['end'])} → {new}~{_hm(c['after']['end'])}")
         L.append("")
     if approvals:
         L += ["## 승인 결과", ""]
         for a in approvals:
             args, dec = a["args"], a["decision"]["type"]
             what = (f"메일 → {', '.join(args.get('to', []))} ({args.get('subject', '')})" if a["tool"] == "send_email"
-                    else f"일정 {args.get('event_id', args.get('title', ''))} → "
-                         f"{_hm(args.get('new_start') or args.get('start', ''))}")
+                    else f"일정 {(store.get_event(args.get('event_id', '')) or args).get('title', '')} → "
+                         f"{(args.get('new_start') or args.get('start', ''))[5:16].replace('T', ' ')}")
             word = {"approve": "실행됨", "edit": "수정 후 실행됨", "reject": "거절됨 (실행 안 함)"}.get(dec, dec)
             msg = f" — {a['decision'].get('message')}" if dec == "reject" and a["decision"].get("message") else ""
             L.append(f"- {word}: {what}{msg}")

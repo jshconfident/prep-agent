@@ -117,10 +117,79 @@ def ungrounded_figures(text: str, store: Store) -> list[str]:
     # "15분" does not back "15%", nor a date "12/14" "12억"; other units may sit in a table header
     pairs = {(n.replace(",", ""), u.replace("％", "%")) for n, u in FIGURE_RE.findall(known)}
     body = DOC_CITE_RE.sub(" ", MAIL_CITE_RE.sub(" ", text))
-    return list(dict.fromkeys(f"{n}{u}" for n, u in FIGURE_RE.findall(body)
+    # bare numbers too ('SMB(10,000 미만)' for a segment of under 100); years, days and clock times are no claim
+    bare = [n for n in NUMBER_RE.findall(FIGURE_RE.sub(" ", body)) if float(n.rstrip(",").replace(",", "")) >= 100
+            and not re.fullmatch(r"20\d\d", n) and n.rstrip(",").replace(",", "") not in numbers]
+    return list(dict.fromkeys([f"{n}{u}" for n, u in FIGURE_RE.findall(body)
                               if ((n.replace(",", ""), u.replace("％", "%")) not in pairs if u in "%％억명"
                                   else n.replace(",", "") not in numbers)
-                              and not (len(n) == 1 and u == "개")))
+                              and not (len(n) == 1 and u == "개")] + bare))
+
+
+# wording of the briefing format that a small model pastes instead of filling in
+TEMPLATE_LINES = ("지난 회의에서 약속했는데 아직 안 한 것, 늦어진 것", "상대가 기대하는 수치와 실제 수치의 차이, 자료끼리 맞지 않는 숫자",
+                  "구체적 수치 (출처 경로)", "이라고 쓴다")
+REPORT_HEADINGS = ("오늘의 판단", "준비한 결과물", "승인 결과", "마지막 요약")
+
+
+def tidy(text: str) -> str:
+    """Mechanical clean-up that needs no judgement: pasted format wording, the run report appended to
+    the page, 'mail-101' written as '메일-101', and the one word this model keeps breaking."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith("#") and any(h in line for h in REPORT_HEADINGS):
+            break
+        if any(t in line for t in TEMPLATE_LINES) or re.fullmatch(r"\s*(?:[-*]|\d+\.)?\s*\.\.\.\s*(?:\(출처\))?\s*", line):
+            continue
+        line = re.sub(r"메일-(\d+)", r"mail-\1", line.replace("미eting", "미팅"))
+        out.append(re.sub(r"\b(mail-\d+), \1\b", r"\1", line))
+    return "\n".join(out).rstrip() + "\n"
+
+
+def section_lines(text: str, word: str) -> list[str] | None:
+    """Content lines under the '##' heading containing `word`; None when there is no such heading."""
+    found, on = None, False
+    for line in text.splitlines():
+        if line.startswith("#"):
+            on = line.startswith("##") and word in line
+            found = [] if on and found is None else found
+        elif on and line.strip():
+            found.append(line.strip())
+    return found
+
+
+def open_items(notes: list[str], store: Store) -> list[str]:
+    """Promises still unticked in the notes of past meetings."""
+    return [f"{m.strip()} ({n})" for n in notes for m in re.findall(r"^\s*- \[ \]\s*(.+)$", store.read_doc(n) or "", re.M)]
+
+
+def has_real_sections(text: str) -> bool:
+    """The two sections that make it more than a summary hold sourced content, not just headings."""
+    risks = [ln for ln in section_lines(text, "리스크") or [] if not any(t in ln for t in TEMPLATE_LINES)]
+    decisions = section_lines(text, "결정") or []
+    return (any(citations(ln) or "리스크 없음" in ln for ln in risks)
+            and any("추천" in ln and citations(ln) for ln in decisions))
+
+
+def _thin_sections(text: str, rel: dict[str, list[str]], store: Store) -> list[str]:
+    out = []
+    risks = section_lines(text, "리스크")
+    todo = open_items(rel["notes"], store)
+    if risks is not None and (not risks or (todo and any("리스크 없음" in r for r in risks))):
+        out.append("'⚠ 리스크·모순' 절에 실제 내용이 없다. "
+                   + (f"회의록에 아직 끝나지 않은 약속이 있다: {'; '.join(todo[:4])}. 이것을 쓰고, " if todo else "")
+                   + "상대가 요청하거나 기대하는 것과 실제 자료가 어긋나는 점을 숫자와 출처로 써라. 정말 없으면 '확인된 리스크 없음'이라고만 써라.")
+    elif risks and not any(citations(r) or "리스크 없음" in r for r in risks):
+        out.append("'⚠ 리스크·모순' 절에 출처가 하나도 없다. 줄마다 어느 자료에서 확인했는지 괄호로 붙여라.")
+    recs = [re.sub(r"\([^)]*\)", "", ln.split("추천:", 1)[1]).strip() for ln in section_lines(text, "결정") or [] if "추천:" in ln]
+    short = [r for r in recs if len(r.replace(" ", "")) < 5]
+    if short:
+        out.append(f"추천이 '{short[0]}' 한 마디뿐이다. 무엇을 어떤 숫자나 내용으로 답할지 구체적으로 써라.")
+    figures = section_lines(text, "숫자")
+    if figures is not None and any(NUMBER_RE.search(_source_text(d, store)) for d in rel["docs"]) \
+            and not any(NUMBER_RE.search(DOC_CITE_RE.sub("", MAIL_CITE_RE.sub("", ln))) for ln in figures):
+        out.append(f"'숫자·자료' 절에 숫자가 없다. {rel['docs'][0]} 에 적힌 수치를 그대로 옮겨라.")
+    return out
 
 
 def _support(line: str, src: str, store: Store) -> tuple[bool, int, int]:
@@ -232,6 +301,8 @@ def briefing_problems(target: str, text: str, store: Store) -> list[str]:
                        "그 자료로 고치고, 그런 줄이 없으면 그 자료의 사실을 한 줄 추가하라.")
         if rel["docs"] and not FIGURE_RE.search(DOC_CITE_RE.sub(" ", text)):
             out.append(f"구체적인 숫자가 하나도 없다. {rel['docs'][0]} 의 수치를 '## 숫자·자료' 절에 적어라.")
+    if ev:
+        out += _thin_sections(text, rel, store)
     if repetitive(text):
         out.append("여러 절에 같은 문장이 되풀이된다. 절마다 다른 내용을 써라: 리스크는 어긋나는 점, 결정은 선택지와 추천, 숫자는 실제 수치.")
     return out
@@ -259,12 +330,11 @@ def guard_briefing(target: str, text: str, store: Store) -> tuple[str | None, st
     if not allowed or (ev is None and store.get_email(target) is None):
         return f"{store.label(target)} 는 없는 대상이거나 이번 검토 대상이 아니다. 이 브리핑은 만들지 말고 여기서 마쳐라.", text
     rel = related_sources(ev, store) if ev else {"mails": [target], "notes": [], "docs": []}
-    text, fixed = correct_citations(text, rel["mails"] + rel["notes"] + rel["docs"], store)
+    text, fixed = correct_citations(tidy(text), rel["mails"] + rel["notes"] + rel["docs"], store)
     problems = briefing_problems(target, text, store)
     if not problems:
         store.audit("briefing_saved", target_id=target, sources=sorted(citations(text)), fixed_citations=fixed)
         return None, text
-    text = "\n".join(ln for ln in text.splitlines() if "이라고 쓴다" not in ln)  # template wording copied into the page
     if any(a["kind"] == "briefing_saved" and a["target_id"] == target and not a.get("problems") for a in store.read_audit()):
         return "브리핑 저장 안 됨. 검증을 통과한 브리핑이 이미 저장돼 있다. 다시 쓰지 말고 다음 할 일로 넘어가라.", text
     before = [a for a in store.read_audit() if a["kind"] == "briefing_rejected" and a["target_id"] == target]

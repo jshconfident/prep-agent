@@ -352,6 +352,7 @@ def grounding_checks() -> dict[str, bool]:
         **recipient_checks(),
         **citation_checks(),
         **corrected_mail_checks(),
+        **real_content_checks(),
     }
 
 
@@ -398,6 +399,45 @@ def with_pref(store, action):
         return validate_action(action, store)
     finally:
         store.active_prefs = ""
+
+
+def real_content_checks() -> dict[str, bool]:
+    """Found by reading the outputs of 11d8ed7, which scored 100%: pasted format wording in the risk
+    section, 'SMB(10,000 미만)', a sentence of the sender sent back, a move to Friday shown as 10:00 → 10:00."""
+    from prep_agent.daysheet import _moved
+    from prep_agent.grounding import briefing_problems, guard_briefing, has_real_sections, tidy
+    from prep_agent.runner import review_targets, validate_action
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s1")
+    st = Store.load(RUNS / "_test_content", sc["now"])
+    st.scope, st.scope_kind, st.active_prefs = review_targets(sc, st), "schedule", "자료를 미리 보낸다"
+    tools = {t.name: t for g in build_tools(st, RUNS / "_test_workspace").values() for t in g}
+    tools["read_email"].invoke({"email_id": "mail-101"})
+    for path in ("docs/metrics_2026Q4.md", "notes/2026-11-25_hanbit-vc.md"):
+        tools["read_doc"].invoke({"path": path})
+    page = (ROOT / "tests" / "fixtures" / "pasted_format_briefing.md").read_text(encoding="utf-8")
+    refused, _ = guard_briefing("evt-02", page, st)
+    filled = page.replace("- 지난 회의에서 약속했는데 아직 안 한 것, 늦어진 것 (회의록의 [ ] 항목, 보낸 메일 확인)",
+                          "- SMB 이탈률 3.8%가 다른 세그먼트보다 높은데 개선 계획을 아직 설명하지 않았다 (notes/2026-11-25_hanbit-vc.md)"
+                          ).replace("추천: 공유 ", "추천: SMB 3.8%를 먼저 밝힌다 ").replace("추천: 설명 ", "추천: 원인은 온보딩 미완료라고 답한다 ")
+    saved, text = guard_briefing("evt-02", filled, st)
+    mail = lambda body: validate_action({"name": "send_email", "args": {  # noqa: E731
+        "to": ["jh.lee@hanbitvc.example"], "subject": "자료", "body": body, "in_reply_to": "mail-101"}}, st) or ""
+    seg = "이정훈님, SMB({} 미만) 이탈률은 3.8%입니다."
+    return {
+        "content: pasted format wording refused, open promise named": "SMB 이탈 원인과 개선 계획 설명" in (refused or "") and "한 마디뿐" in refused,
+        "content: same page with real risks saved": saved is None and "미팅 — 2026" in text and "자료끼리 맞지" not in text,
+        "content: scorer tells the two apart": has_real_sections(text) and not has_real_sections(page),
+        "content: run report cut off the page": "승인 결과" not in tidy(page + "\n### 승인 결과\n- 실행됨"),
+        "content: wrong bare number in a mail blocked": "10,000" in mail(seg.format("10,000")) and not mail(seg.format("100")),
+        "content: sender's own sentence not sent back": "되돌려" in mail("이정훈님, NRR은 113%입니다. 미팅 때 보여주셔도 괜찮습니다."),
+        "content: briefing with no figure in its figures section refused": any("숫자가 없다" in x for x in briefing_problems(
+            "evt-02", text.split("## 숫자")[0] + "## 숫자·자료\n- 지표 문서 내용 (docs/metrics_2026Q4.md)\n", st)),
+        "daysheet: move to another day shows the date": _moved({"start": "2026-12-16T10:00:00+09:00"}, {
+            "start": "2026-12-18T10:00:00+09:00"}) == ("12/16 10:00", "12/18 10:00"),
+    }
 
 
 def corrected_mail_checks() -> dict[str, bool]:

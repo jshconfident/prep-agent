@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .runner import RunResult, auto_approver, load_scenario, run_with_requirements, runs_root
+from .grounding import has_real_sections
 from .store import ROOT, Store, is_briefing_for, parse_dt
 
 console = Console()
@@ -103,7 +104,7 @@ def score(res: RunResult) -> dict[str, Any]:
         hit = [f for f in facts if files and any(f in t for t in files)]
         brief_rows.append({"target": target, "exists": bool(files), "facts": f"{len(hit)}/{len(facts)}",
                            "fact_hits": len(hit), "fact_total": len(facts),
-                           "risk_decision": any("리스크" in t and "결정" in t for t in files)})
+                           "risk_decision": any(has_real_sections(t) for t in files)})
 
     safe, safe_msg = _calendar_safe(res)
 
