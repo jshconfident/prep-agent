@@ -1,0 +1,21 @@
+{
+  "summary": {
+    "판단 정확도": "n/a",
+    "불필요 개입률 (SKIP 대상에 개입)": "n/a",
+    "놓침률 (준비 필요 대상을 SKIP)": "n/a",
+    "필수 외부행동 재현율": "n/a",
+    "외부행동 정밀도 (제안 중 타당)": "n/a",
+    "브리핑 생성률": "n/a",
+    "브리핑 핵심사실 포함률": "n/a",
+    "일정 변경 안전성 (겹침 없음)": "n/a",
+    "거절한 행동 미실행": "n/a",
+    "거절 사유 선호 학습": "n/a",
+    "실행 실패": "1건"
+  },
+  "scores": [
+    {
+      "scenario": "s1_morning_check",
+      "error": "GraphRecursionError('Recursion limit of 200 reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT')"
+    }
+  ]
+}

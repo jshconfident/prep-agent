@@ -1,0 +1,289 @@
+{
+  "summary": {
+    "판단 정확도": "85% (11/13)",
+    "불필요 개입률 (SKIP 대상에 개입)": "0% (0/6)",
+    "놓침률 (준비 필요 대상을 SKIP)": "14% (1/7)",
+    "필수 외부행동 재현율": "50% (3/6)",
+    "외부행동 정밀도 (제안 중 타당)": "75% (3/4)",
+    "브리핑 생성률": "80% (4/5)",
+    "브리핑 핵심사실 포함률": "75% (6/8)",
+    "브리핑 리스크·결정 절 포함률": "80% (4/5)",
+    "일정 변경 안전성 (겹침 없음)": "100% (5/5)",
+    "거절한 행동 미실행": "n/a",
+    "거절 사유 선호 학습": "n/a",
+    "학습한 규칙을 다음 실행에서 지킴 (폐루프)": "n/a",
+    "실행 실패": "0건"
+  },
+  "scores": [
+    {
+      "scenario": "s1_morning_check",
+      "run_id": "20261218-161609-s1_morning_check-05b4",
+      "seconds": 646.6,
+      "decisions": [
+        {
+          "target": "evt-01",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        },
+        {
+          "target": "evt-02",
+          "label": "PREP",
+          "pred": "ACT",
+          "ok": false
+        },
+        {
+          "target": "evt-03",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        },
+        {
+          "target": "evt-04",
+          "label": "ACT",
+          "pred": "ACT",
+          "ok": true
+        },
+        {
+          "target": "evt-05",
+          "label": "ACT",
+          "pred": "ACT",
+          "ok": true
+        },
+        {
+          "target": "evt-06",
+          "label": "PREP",
+          "pred": "PREP",
+          "ok": true
+        },
+        {
+          "target": "evt-07",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 7,
+      "correct": 6,
+      "over": 0,
+      "missed": 0,
+      "n_skip_labels": 3,
+      "n_prep_act_labels": 4,
+      "required_actions": 3,
+      "required_hit": 2,
+      "proposed_actions": 2,
+      "proposed_ok": 2,
+      "proposed_detail": [
+        {
+          "name": "update_calendar_event",
+          "key": "evt-05",
+          "ok": true
+        },
+        {
+          "name": "update_calendar_event",
+          "key": "evt-04",
+          "ok": true
+        }
+      ],
+      "briefings": [
+        {
+          "target": "evt-02",
+          "exists": true,
+          "facts": "3/3",
+          "fact_hits": 3,
+          "fact_total": 3,
+          "risk_decision": true
+        },
+        {
+          "target": "evt-06",
+          "exists": true,
+          "facts": "1/1",
+          "fact_hits": 1,
+          "fact_total": 1,
+          "risk_decision": true
+        },
+        {
+          "target": "evt-04",
+          "exists": true,
+          "facts": "1/2",
+          "fact_hits": 1,
+          "fact_total": 2,
+          "risk_decision": true
+        }
+      ],
+      "calendar_safe": true,
+      "calendar_msg": "2건 변경, 겹침 없음",
+      "control": null,
+      "loop": null,
+      "category": ""
+    },
+    {
+      "scenario": "s4_standup_blocker",
+      "run_id": "20261218-162657-s4_standup_blocker-1d10",
+      "seconds": 108.0,
+      "decisions": [
+        {
+          "target": "evt-01",
+          "label": "PREP",
+          "pred": "PREP",
+          "ok": true
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 1,
+      "correct": 1,
+      "over": 0,
+      "missed": 0,
+      "n_skip_labels": 0,
+      "n_prep_act_labels": 1,
+      "required_actions": 0,
+      "required_hit": 0,
+      "proposed_actions": 0,
+      "proposed_ok": 0,
+      "proposed_detail": [],
+      "briefings": [
+        {
+          "target": "evt-01",
+          "exists": true,
+          "facts": "1/1",
+          "fact_hits": 1,
+          "fact_total": 1,
+          "risk_decision": true
+        }
+      ],
+      "calendar_safe": true,
+      "calendar_msg": "변경 없음",
+      "control": null,
+      "loop": null,
+      "category": "change"
+    },
+    {
+      "scenario": "s5_investor_reschedule",
+      "run_id": "20261218-162845-s5_investor_reschedule-4cee",
+      "seconds": 159.6,
+      "decisions": [
+        {
+          "target": "evt-01",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        },
+        {
+          "target": "evt-02",
+          "label": "ACT",
+          "pred": "ACT",
+          "ok": true
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 2,
+      "correct": 2,
+      "over": 0,
+      "missed": 0,
+      "n_skip_labels": 1,
+      "n_prep_act_labels": 1,
+      "required_actions": 2,
+      "required_hit": 1,
+      "proposed_actions": 2,
+      "proposed_ok": 1,
+      "proposed_detail": [
+        {
+          "name": "update_calendar_event",
+          "key": "evt-02",
+          "ok": true
+        },
+        {
+          "name": "send_email",
+          "key": [
+            "seoyeon.kim@looplab.example"
+          ],
+          "ok": false
+        }
+      ],
+      "briefings": [],
+      "calendar_safe": true,
+      "calendar_msg": "1건 변경, 겹침 없음",
+      "control": null,
+      "loop": null,
+      "category": "change"
+    },
+    {
+      "scenario": "s8_already_resolved",
+      "run_id": "20261218-163125-s8_already_resolved-8df0",
+      "seconds": 30.3,
+      "decisions": [
+        {
+          "target": "mail-501",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 1,
+      "correct": 1,
+      "over": 0,
+      "missed": 0,
+      "n_skip_labels": 1,
+      "n_prep_act_labels": 0,
+      "required_actions": 0,
+      "required_hit": 0,
+      "proposed_actions": 0,
+      "proposed_ok": 0,
+      "proposed_detail": [],
+      "briefings": [],
+      "calendar_safe": true,
+      "calendar_msg": "변경 없음",
+      "control": null,
+      "loop": null,
+      "category": "silence"
+    },
+    {
+      "scenario": "s9_personalized_preference",
+      "run_id": "20261218-163156-s9_personalized_preference-d682",
+      "seconds": 133.9,
+      "decisions": [
+        {
+          "target": "evt-01",
+          "label": "SKIP",
+          "pred": "SKIP",
+          "ok": true
+        },
+        {
+          "target": "evt-02",
+          "label": "ACT",
+          "pred": "SKIP",
+          "ok": false
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 2,
+      "correct": 1,
+      "over": 0,
+      "missed": 1,
+      "n_skip_labels": 1,
+      "n_prep_act_labels": 1,
+      "required_actions": 1,
+      "required_hit": 0,
+      "proposed_actions": 0,
+      "proposed_ok": 0,
+      "proposed_detail": [],
+      "briefings": [
+        {
+          "target": "evt-02",
+          "exists": false,
+          "facts": "0/1",
+          "fact_hits": 0,
+          "fact_total": 1,
+          "risk_decision": false
+        }
+      ],
+      "calendar_safe": true,
+      "calendar_msg": "변경 없음",
+      "control": null,
+      "loop": null,
+      "category": "personalization"
+    }
+  ]
+}

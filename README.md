@@ -47,7 +47,7 @@ uv run prep eval              # 평가 시나리오 13개 전체 → reports/eva
 uv run python tests/test_pipeline.py   # LLM 없이 배선 점검 (수 초)
 ```
 
-Google Colab에서 실행하려면 [`notebooks/colab_eval.ipynb`](notebooks/colab_eval.ipynb)를 여세요 (런타임: T4 GPU).
+Google Colab에서 실행하려면 [`notebooks/colab_eval.ipynb`](notebooks/colab_eval.ipynb)를 여세요 (런타임: T4 GPU). 구글 공식 `colab` CLI가 있으면 이 PC의 명령줄에서 `python scripts/colab_eval.py start`로 바로 돌릴 수 있고, 중간에 끊겨도 이어서 돕니다.
 
 ### 설정 (선택, `.env`)
 | 변수 | 기본값 | 설명 |

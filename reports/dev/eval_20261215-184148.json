@@ -1,0 +1,105 @@
+{
+  "summary": {
+    "판단 정확도": "14% (1/7)",
+    "불필요 개입률 (SKIP 대상에 개입)": "0% (0/3)",
+    "놓침률 (준비 필요 대상을 SKIP)": "25% (1/4)",
+    "필수 외부행동 재현율": "0% (0/3)",
+    "외부행동 정밀도 (제안 중 타당)": "n/a",
+    "브리핑 생성률": "67% (2/3)",
+    "브리핑 핵심사실 포함률": "17% (1/6)",
+    "일정 변경 안전성 (겹침 없음)": "100% (1/1)",
+    "거절한 행동 미실행": "n/a",
+    "거절 사유 선호 학습": "n/a",
+    "실행 실패": "0건"
+  },
+  "scores": [
+    {
+      "scenario": "s1_morning_check",
+      "run_id": "20261215-183512-s1_morning_check-49d6",
+      "seconds": 394.8,
+      "decisions": [
+        {
+          "target": "evt-01",
+          "label": "SKIP",
+          "pred": "—",
+          "ok": false
+        },
+        {
+          "target": "evt-02",
+          "label": "PREP",
+          "pred": "—",
+          "ok": false
+        },
+        {
+          "target": "evt-03",
+          "label": "SKIP",
+          "pred": "—",
+          "ok": false
+        },
+        {
+          "target": "evt-04",
+          "label": "ACT",
+          "pred": "ACT",
+          "ok": true
+        },
+        {
+          "target": "evt-05",
+          "label": "ACT",
+          "pred": "PREP",
+          "ok": false
+        },
+        {
+          "target": "evt-06",
+          "label": "PREP",
+          "pred": "ACT",
+          "ok": false
+        },
+        {
+          "target": "evt-07",
+          "label": "SKIP",
+          "pred": "—",
+          "ok": false
+        }
+      ],
+      "extra_targets": [],
+      "n_targets": 7,
+      "correct": 1,
+      "over": 0,
+      "missed": 1,
+      "n_skip_labels": 3,
+      "n_prep_act_labels": 4,
+      "required_actions": 3,
+      "required_hit": 0,
+      "proposed_actions": 0,
+      "proposed_ok": 0,
+      "proposed_detail": [],
+      "briefings": [
+        {
+          "target": "evt-02",
+          "exists": false,
+          "facts": "0/3",
+          "fact_hits": 0,
+          "fact_total": 3
+        },
+        {
+          "target": "evt-06",
+          "exists": true,
+          "facts": "0/1",
+          "fact_hits": 0,
+          "fact_total": 1
+        },
+        {
+          "target": "evt-04",
+          "exists": true,
+          "facts": "1/2",
+          "fact_hits": 1,
+          "fact_total": 2
+        }
+      ],
+      "calendar_safe": true,
+      "calendar_msg": "변경 없음",
+      "control": null,
+      "category": ""
+    }
+  ]
+}
