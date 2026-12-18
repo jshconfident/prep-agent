@@ -54,7 +54,8 @@ def _safe(t, store: Store):
 
     def run(*args, **kwargs):
         try:
-            return inner(*args, **kwargs)
+            with store._lock:  # tool calls of one turn run in parallel; they read and write shared state
+                return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001
             store.audit("tool_error", name=t.name, args=kwargs, error=f"{type(exc).__name__}: {exc}")
             return f"도구 오류({t.name}): {type(exc).__name__}: {exc}. 인자를 고쳐 다시 호출하라(시각은 ISO8601 +09:00)."
@@ -193,6 +194,11 @@ def _build_tools(store: Store, workspace: Path) -> dict[str, list]:
             if unread:
                 calls = ", ".join(f'read_email(email_id="{i}")' for i in unread)
                 problem = f"{store.label(target_id)} 에 관한 메일을 아직 읽지 않았다. 먼저 {calls} 를 호출하고 그 내용으로 판단하라."
+        if not problem and decision == "SKIP" and store.get_email(target_id):
+            done = [a["tool"] for a in store.read_audit() if a["kind"] == "approval" and a["decision"].get("type") != "reject"]
+            if done:  # SKIP means "left alone"; the record says otherwise
+                problem = (f"{store.label(target_id)} 때문에 이번 실행에서 이미 행동했다({', '.join(done)}). 일부 제안이 거절됐어도 판단은 ACT 다. "
+                           "SKIP 은 아무것도 하지 않았을 때만 쓴다.")
         if not problem and decision == "SKIP" and store.get_event(target_id):
             # "already handled" must be true: a small model drops a job by declaring it done
             prior_open = next((a["decision"] for a in reversed(store.read_audit())

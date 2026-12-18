@@ -11,6 +11,7 @@ import copy
 import json
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,6 +54,8 @@ class Store:
     scope_kind: str | None = None  # "schedule" (events in a window) or "email" (the trigger mail)
     # events outside the scope that validation itself suggested moving (to clear a clash)
     knock_on: set[str] = field(default_factory=set)
+    # LangGraph runs the tool calls of one turn in parallel threads; they share these files
+    _lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def in_scope(self, item_id: str) -> bool:
         return self.scope is None or item_id in self.scope or item_id in self.knock_on
@@ -89,14 +92,14 @@ class Store:
     # ----------------------------------------------------------------- audit
     def audit(self, kind: str, **payload: Any) -> None:
         line = {"ts": datetime.now().isoformat(timespec="seconds"), "kind": kind, **payload}
-        with (self.run_dir / "audit.jsonl").open("a", encoding="utf-8") as f:
+        with self._lock, (self.run_dir / "audit.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
     def read_audit(self) -> list[dict[str, Any]]:
         p = self.run_dir / "audit.jsonl"
-        if not p.exists():
-            return []
-        return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+        with self._lock:
+            text = p.read_text(encoding="utf-8") if p.exists() else ""
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
 
     # -------------------------------------------------------------- calendar
     def events_between(self, start: datetime, end: datetime) -> list[dict[str, Any]]:

@@ -340,9 +340,39 @@ def grounding_checks() -> dict[str, bool]:
             and "3.8%" in text and "2줄을 뺐습니다" in text,
         "ground: real briefing saved": ok is None,
         "ground: invented figure in a mail blocked": "15%" in (validate_action(mail_fake, store) or ""),
+        "decision: SKIP refused after an executed action": skip_after_action_refused(),
+        "audit: parallel writes stay intact": parallel_audit_ok(),
         "ground: real figure in a mail accepted": validate_action(mail_ok, store) is None,
         **recipient_checks(),
     }
+
+
+def skip_after_action_refused() -> bool:
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    sc = load_scenario("s10")
+    st = Store.load(RUNS / "_test_skip", sc["now"], overlay=sc.get("overlay"))
+    st.scope, st.scope_kind = ["mail-102"], "email"
+    rec = next(t for t in build_tools(st, RUNS / "_test_workspace")["decide"] if t.name == "record_decision")
+    args = {"target_id": "mail-102", "decision": "SKIP", "reason": "r", "evidence": ["mail-102"]}
+    before = rec.invoke(args)
+    st.audit("approval", tool="update_calendar_event", args={"event_id": "evt-04"}, decision={"type": "approve"})
+    return before.startswith("기록됨") and rec.invoke(args).startswith("기록 안 됨")
+
+
+def parallel_audit_ok() -> bool:
+    """Parallel read tools once broke a line of audit.jsonl and the run died on it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from prep_agent.store import Store
+    from prep_agent.tools import build_tools
+
+    store = Store.load(RUNS / "_test_parallel", "2026-12-16T08:00:00+09:00")
+    read = next(t for t in build_tools(store, RUNS / "_test_workspace")["read"] if t.name == "read_doc")
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(lambda i: (read.invoke({"path": f"docs/metrics_2026Q4.md{'x' * (i % 40)}"}), len(store.read_audit())), range(400)))
+    return len(store.read_audit()) == 400
 
 
 def recipient_checks() -> dict[str, bool]:

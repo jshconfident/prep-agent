@@ -48,7 +48,8 @@ class WorkspaceBackend(FilesystemBackend):
     def write(self, file_path: str, content: str) -> WriteResult:
         m = re.match(r"((?:evt|mail)-\d+)(?:_.*)?_briefing\.md$", file_path.replace("\\", "/").rsplit("/", 1)[-1])
         if m and self.store is not None:
-            problem, content = guard_briefing(m.group(1), content, self.store)
+            with self.store._lock:
+                problem, content = guard_briefing(m.group(1), content, self.store)
             if problem:
                 return WriteResult(error=problem)
         return super().write(file_path, content)
