@@ -19,7 +19,7 @@ from langgraph.types import Command
 
 from .agent import DEFAULT_MODEL, build_agent
 from .daysheet import write_daysheet
-from .grounding import (CHANGE_RE, clearly_about, how_to_read, move_requested, read_sources, recent_mails_about,
+from .grounding import (CHANGE_RE, citations, clearly_about, how_to_read, move_requested, read_sources, recent_mails_about,
                         related_sources, ungrounded_figures)
 from .store import ROOT, Store, event_keywords, is_briefing_for, mail_matches_event, parse_dt, prepare_workspace
 
@@ -112,6 +112,13 @@ def _recipient_problem(to: list[str], orig: dict[str, Any] | None, body: str, st
     if orig and not orig["from"]["email"].lower().endswith(own_dom):
         if orig["from"]["email"].lower() not in want and not all(a.endswith(own_dom) for a in want):
             return f"{store.label(orig['id'])} 에 대한 회신인데 원 발신자가 받는 사람에 없다." + hint
+    internal = sorted(citations(body) | set(re.findall(r"\b(?:docs|notes|outputs)/\S+", body)))
+    if internal:
+        return (f"본문에 내부 문서 경로나 id({', '.join(internal)})가 있다. 받는 사람은 열 수 없고 밖으로 나가면 안 된다. "
+                "경로 대신 문서를 read_doc 로 읽어 실제 내용과 숫자를 적어라.")
+    me = _people(store).get(own, "")
+    if len(me) == 3 and f"{me[1:]} {me[0]}" in body:
+        return f"서명의 이름 순서가 틀렸다. '{me}' 로 써라."
     if re.search(r"첨부", body):
         return "이 도구는 파일을 첨부할 수 없다. '첨부'라고 쓰지 말고 필요한 내용(숫자·사실)을 본문에 직접 적어라."
     # the greeting must address the person it goes to (a hand-over to a colleague is not a letter to the customer)
@@ -315,6 +322,9 @@ def validate_action(action: dict[str, Any], store: Store, pending: list[dict[str
         ev = store.get_event(args.get("event_id", ""))
         if ev is None:
             return f"일정 {args.get('event_id')} 가 없다."
+        if (start, end) == (parse_dt(ev["start"]), parse_dt(ev["end"])):
+            return (f"{store.label(ev['id'])} 는 이미 {args[s_key][11:16]}~{args[e_key][11:16]} 이다. 바꿀 것이 없다(이미 처리됨). "
+                    "요청이 이미 반영된 것이면 일정도 메일도 제안하지 마라.")
         orig = parse_dt(ev["end"]) - parse_dt(ev["start"])
         if end - start != orig:
             return (f"{ev['id']} 의 원래 길이({int(orig.total_seconds() // 60)}분)를 유지해야 한다 "
@@ -515,9 +525,16 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
             if (m and m in store.inbox and m["from"]["email"].split("@")[-1] != own
                     and ev_id not in replied and ev_id not in unanswered):
                 unanswered.append(ev_id)
+    trig_type = sc["trigger"]["type"]
     for mid in unanswered if not delegated else []:
         m = store.get_email(mid)
         asks_change = bool(CHANGE_RE.search(m["subject"] + " " + m["body"]))
+        if trig_type == "schedule" and not asks_change and not active_prefs:
+            # the profile's rule for outside meetings: what they asked for goes into the briefing
+            gaps.append(f"외부 요청 메일 {lab([mid])} 은 시간 변경 요청이 아니라 회의에서 다룰 내용이다. 프로필 원칙은 '상대가 메일로 요청한 내용을 "
+                        "브리핑에 포함한다'이고, 미리 보내라는 선호는 없다. 메일을 보내지 말고, 그 일정의 판단을 PREP 으로 다시 기록하라"
+                        f"(evidence 에 {mid}).")
+            continue
         done = [a["args"] for a in audit if a["kind"] == "action_executed" and a["name"] == "update_calendar_event"]
         gaps.append(f"ACT 의 근거인 외부 요청 메일 {lab([mid])} 에 회신이나 전달 제안이 없다. 발신 {m['from']['name']}, 내용: '{m['body'][:150]}'. "
                     f"프로필·학습된 선호에 따라 send_email({_reply_to(m, store)}, subject=..., body=...) 로 회신하거나, 학습된 선호가 직접 회신을 "
@@ -558,7 +575,7 @@ def completion_gaps(sc: dict[str, Any], store: Store, workspace: Path, t0: float
 
 
 GAP_PRIORITY = ("메일을 하나도", "판단(record_decision)이 없는", "이번 검토 대상은", "같은 건에 이미", "시간 변경을 요청했는데",
-                "사용자가 바꾼 선호가", "외부 행동 도구 호출이 없다", "회신이나 전달 제안이 없다", "PREP 으로만 두면", "바뀐 시간",
+                "사용자가 바꾼 선호가", "회신이나 전달 제안이 없다", "회의에서 다룰 내용이다", "외부 행동 도구 호출이 없다", "PREP 으로만 두면", "바뀐 시간",
                 "외부 행동을 제안했는데", "선호로 저장하지", "브리핑 파일이 실제로 없는")
 
 

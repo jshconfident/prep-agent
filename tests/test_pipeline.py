@@ -55,7 +55,9 @@ SCRIPT_S10 = [
     # invalid (0 minutes) -> bounced by pre-approval validation, never shown to the user
     ("update_calendar_event", {"event_id": "evt-05", "new_start": "2026-12-16T17:00:00+09:00",
                                "new_end": "2026-12-16T17:00:00+09:00", "note": "잘못된 제안"}),
-    # move the clashing event out first, then the requested one
+    # the requested move clashes -> bounced with advice; move the clashing event out, then retry
+    ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
+                               "new_end": "2026-12-16T17:00:00+09:00", "note": "고객 요청"}),
     ("update_calendar_event", {"event_id": "evt-05", "new_start": "2026-12-16T17:00:00+09:00",
                                "new_end": "2026-12-16T17:30:00+09:00", "note": "QBR과 겹침"}),
     ("update_calendar_event", {"event_id": "evt-04", "new_start": "2026-12-16T16:00:00+09:00",
@@ -376,6 +378,7 @@ def parallel_audit_ok() -> bool:
 
 
 def recipient_checks() -> dict[str, bool]:
+    from prep_agent.grounding import guard_briefing
     from prep_agent.runner import review_targets, validate_action
     from prep_agent.store import Store
     from prep_agent.tools import build_tools
@@ -405,6 +408,13 @@ def recipient_checks() -> dict[str, bool]:
         "recipient: reply to the sender accepted": m("jieun.oh@hanbitvc.example", "오지은님, 가능합니다.", in_reply_to="mail-401") == "",
         "recipient: hand-over written to the customer blocked": "한동욱" in hand("정유나 팀장님, 견적을 보내드리겠습니다."),
         "recipient: hand-over written to the colleague accepted": hand("한동욱님, 정유나 팀장이 견적을 요청했습니다.") == "",
+        "mail: internal document path blocked": "내부 문서" in m("jieun.oh@hanbitvc.example", "오지은님, docs/mrr_report.md 참고"),
+        "mail: reversed signature blocked": "김서연" in m("jieun.oh@hanbitvc.example", "오지은님, 가능합니다.\n서연 김"),
+        "move: not asked by the new mail blocked": "메일이 없다" in (validate_action({"name": "update_calendar_event", "args": {
+            "event_id": "evt-04", "new_start": "2026-12-16T15:00:00+09:00", "new_end": "2026-12-16T16:00:00+09:00"}}, s11) or ""),
+        "move: to the same time blocked": "이미 14:00" in (validate_action({"name": "update_calendar_event", "args": {
+            "event_id": "evt-04", "new_start": "2026-12-16T14:00:00+09:00", "new_end": "2026-12-16T15:00:00+09:00"}}, s11) or ""),
+        "brief: nonexistent event refused": guard_briefing("evt-101", "x", s11)[0] is not None,
         "recipient: claimed attachment blocked": "첨부" in m("jieun.oh@hanbitvc.example", "오지은님, 자료를 첨부합니다."),
         "evidence: invented ids dropped": ev == ["mail-401"],
         "decision: open job cannot be declared done": skipped.startswith("기록 안 됨"),

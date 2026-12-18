@@ -47,7 +47,10 @@ def recent_mails_about(ev: dict[str, Any], store: Store, hours: int = 24 * 7) ->
 
 
 def move_requested(ev: dict[str, Any], store: Store) -> bool:
-    return any(CHANGE_RE.search(m["subject"] + " " + m["body"]) for m in recent_mails_about(ev, store))
+    mails = recent_mails_about(ev, store)
+    if store.scope_kind == "email":  # a new mail is handled on its own: only what it asks for
+        mails = [m for m in mails if m["id"] in (store.scope or [])]
+    return any(CHANGE_RE.search(m["subject"] + " " + m["body"]) for m in mails)
 
 
 def _terms(text: str) -> set[str]:
@@ -115,7 +118,7 @@ def ungrounded_figures(text: str, store: Store) -> list[str]:
     pairs = {(n.replace(",", ""), u.replace("％", "%")) for n, u in FIGURE_RE.findall(known)}
     body = DOC_CITE_RE.sub(" ", MAIL_CITE_RE.sub(" ", text))
     return list(dict.fromkeys(f"{n}{u}" for n, u in FIGURE_RE.findall(body)
-                              if ((n.replace(",", ""), u.replace("％", "%")) not in pairs if u in "%％억"
+                              if ((n.replace(",", ""), u.replace("％", "%")) not in pairs if u in "%％억명"
                                   else n.replace(",", "") not in numbers)
                               and not (len(n) == 1 and u == "개")))
 
@@ -198,8 +201,11 @@ def keep_grounded_lines(text: str, store: Store) -> tuple[str, int]:
 
 def guard_briefing(target: str, text: str, store: Store) -> tuple[str | None, str]:
     """(refusal, text to save). Called by the file backend whenever the agent writes a briefing."""
-    if not store.in_scope(target) and store.scope_kind == "schedule":
-        return f"{store.label(target)} 는 이번 검토 대상이 아니다. 이 브리핑은 만들지 마라.", text
+    ev = store.get_event(target)
+    trig = store.get_email(store.scope[0]) if store.scope_kind == "email" and store.scope else None
+    allowed = store.in_scope(target) or bool(ev and trig and clearly_about(trig, ev, store))
+    if not allowed or (ev is None and store.get_email(target) is None):
+        return f"{store.label(target)} 는 없는 대상이거나 이번 검토 대상이 아니다. 이 브리핑은 만들지 말고 여기서 마쳐라.", text
     problems = briefing_problems(target, text, store)
     if not problems:
         store.audit("briefing_saved", target_id=target, sources=sorted(citations(text)))
