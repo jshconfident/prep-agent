@@ -341,12 +341,25 @@ def grounding_checks() -> dict[str, bool]:
         "ground: after the cap only backed lines are saved": capped is None and "12억" not in text and "mail-001" not in text
             and "3.8%" in text and "2줄을 뺐습니다" in text,
         "ground: real briefing saved": ok is None,
-        "ground: invented figure in a mail blocked": "15%" in (validate_action(mail_fake, store) or ""),
+        "ground: invented figure in a mail blocked": "15%" in (with_pref(store, mail_fake) or ""),
+        "mail: agenda request not answered by mail (s0, no preference)": "PREP" in (validate_action(mail_ok, store) or ""),
+        "mail: garbled word blocked": "미eting" in (with_pref(store, {"name": "send_email", "args": {
+            **mail_ok["args"], "subject": "Re: 수요일 미eting 자료"}}) or ""),
         "decision: SKIP refused after an executed action": skip_after_action_refused(),
         "audit: parallel writes stay intact": parallel_audit_ok(),
-        "ground: real figure in a mail accepted": validate_action(mail_ok, store) is None,
+        "ground: real figure in a mail accepted (s9, send-ahead preference)": with_pref(store, mail_ok) is None,
         **recipient_checks(),
     }
+
+
+def with_pref(store, action):
+    from prep_agent.runner import validate_action
+
+    store.active_prefs = "투자사가 자료를 요청했다면 미팅 전에 메일로 보낸다"
+    try:
+        return validate_action(action, store)
+    finally:
+        store.active_prefs = ""
 
 
 def skip_after_action_refused() -> bool:

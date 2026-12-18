@@ -132,6 +132,25 @@ def _recipient_problem(to: list[str], orig: dict[str, Any] | None, body: str, st
     return None
 
 
+def _unasked_mail(to: list[str], orig: dict[str, Any] | None, store: Store) -> str | None:
+    """Schedule check: an outside mail is only due when someone asked to move a reviewed meeting, or when
+    the user added a preference to send things ahead. Otherwise the request is answered in the meeting."""
+    own_dom = "@" + (store.own_email or "@").split("@")[-1].lower()
+    outside = [a.strip().lower() for a in to if not a.strip().lower().endswith(own_dom)]
+    if store.scope_kind != "schedule" or store.active_prefs or not outside:
+        return None
+    if orig is not None:
+        asked = bool(CHANGE_RE.search(orig["subject"] + " " + orig["body"]))
+    else:
+        doms = {a.split("@")[-1] for a in outside}
+        asked = any(m["from"]["email"].split("@")[-1].lower() in doms and CHANGE_RE.search(m["subject"] + " " + m["body"])
+                    for i in store.scope or [] if store.get_event(i) for m in recent_mails_about(store.get_event(i), store))
+    if asked:
+        return None
+    return ("상대가 시간 변경을 요청한 것이 아니라 회의에서 다룰 내용을 알려 온 것이다. 프로필 원칙은 '상대가 메일로 요청한 내용을 브리핑에 "
+            "포함한다'이고, 미리 보내라는 선호는 없다. 메일을 보내지 말고 판단을 PREP 으로 기록한 뒤 브리핑에 답을 담아라.")
+
+
 def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, Any]]) -> str | None:
     to, cc = args.get("to"), args.get("cc") or []
     for field_name, value in (("to", to), ("cc", cc)):
@@ -167,6 +186,12 @@ def _validate_email(args: dict[str, Any], store: Store, pending: list[dict[str, 
     if unknown:
         return (f"{', '.join(unknown)} 는 메일함·캘린더 어디에도 없는 주소다."
                 + (f" 회신이면 {_reply_to(orig, store)} 로 보낸다." if orig else " 실제 주고받은 주소만 쓴다."))
+    unasked = _unasked_mail(to, orig, store)
+    if unasked:
+        return unasked
+    garbled = re.findall(r"\S*[가-힣][a-z]{2,}\S*", str(args.get("subject", "")) + " " + str(args.get("body", "")))
+    if garbled:
+        return f"한글과 영문이 섞여 깨진 단어가 있다: {', '.join(garbled[:3])}. 바르게 고쳐 써라."
     wrong = _recipient_problem(to, orig, str(args.get("body", "")), store)
     if wrong:
         return wrong
@@ -746,7 +771,7 @@ def run_scenario(
         # "run_id" is reserved by LangGraph: with it, a 2nd invoke on the thread is silently skipped
         "metadata": {"prep_run_id": run_id, "scenario": sc["id"], "now": sc["now"]},
     }
-    prefs_now = active_preferences(prof)
+    prefs_now = store.active_prefs = active_preferences(prof)
     log: list[Any] = []  # messages of every conversation in this run, in order
     t0 = time.time()
     proposed: list[dict[str, Any]] = []
