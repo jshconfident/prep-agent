@@ -4,15 +4,18 @@
 set -eo pipefail
 mode=$1; shift
 cd /content
-command -v zstd > /dev/null || { apt-get -qq update; apt-get -qq install -y zstd; } > /dev/null
+command -v zstd > /dev/null || { apt-get -qq update; apt-get -qq install -y zstd; } > /dev/null 2>&1
 [ "$(ollama --version 2>/dev/null | grep -o '0\.40\.23' | head -1)" = 0.40.23 ] \
   || curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.40.23 sh > /dev/null 2>&1
 alive() { curl -fs http://127.0.0.1:11434/api/version > /dev/null; }
-alive || setsid nohup ollama serve > /content/ollama.log 2>&1 < /dev/null &
+# `alive || … &` 로 쓰면 이 스크립트의 복사본이 남아 끝난 뒤에도 "실행 중"으로 보인다.
+if ! alive; then
+  setsid nohup ollama serve > /content/ollama.log 2>&1 < /dev/null &
+fi
 for _ in $(seq 60); do alive && break; sleep 1; done
 ollama --version
 ollama pull qwen3:8b > /content/pull.log 2>&1 || { tail -c 500 /content/pull.log; exit 1; }
-[ -d prep ] || git clone -q -b main prep.bundle prep
+rm -rf prep && git clone -q -b main prep.bundle prep  # 결과는 /content/prep_eval 에 따로 있다
 cd prep
 git log --oneline -1
 command -v uv > /dev/null || pip -q install uv
