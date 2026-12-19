@@ -23,11 +23,21 @@ SESSION = "prep-eval"
 ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
-def colab(*args, code: str | None = None, check: bool = True) -> str:
-    r = subprocess.run([shutil.which("colab") or "colab", *map(str, args)], env=ENV, encoding="utf-8",
-                       errors="replace", input=code or "", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    out = "\n".join(x for x in r.stdout.splitlines() if "new version" not in x and "colab update" not in x and "silence this" not in x)
-    if check and r.returncode:
+def colab(*args, code: str | None = None, check: bool = True, timeout: int = 180) -> str:
+    """colab CLI 한 번 실행. CLI 자체의 --timeout 이 듣지 않고 멈춘 적이 있어(2026-12-19) 여기서도 끊는다."""
+    p = subprocess.Popen([shutil.which("colab") or "colab", *map(str, args)], env=ENV, encoding="utf-8", errors="replace",
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        raw, _ = p.communicate(code or "", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Windows 의 colab.exe 는 자식 파이썬을 띄운다. 자식까지 끝내지 않으면 출력 파이프가 닫히지 않아 계속 기다린다.
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            p.kill()
+        raise SystemExit(f"colab {args[0]} 실패: {timeout}초 동안 응답 없음 (VM 안의 평가는 따로 돌므로 다시 시도하면 된다)")
+    out = "\n".join(x for x in raw.splitlines() if "new version" not in x and "colab update" not in x and "silence this" not in x)
+    if check and p.returncode:
         raise SystemExit(f"colab {args[0]} 실패:\n{out}")
     return out
 
@@ -40,18 +50,18 @@ def start(args) -> None:
     if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout:
         raise SystemExit("커밋하지 않은 변경이 있다. 커밋된 코드만 올린다.")
     if SESSION not in colab("sessions"):
-        print(colab("new", "-s", SESSION, *([] if args.check else ["--gpu", "T4"])))
+        print(colab("new", "-s", SESSION, *([] if args.check else ["--gpu", "T4"]), timeout=600))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         subprocess.run(["git", "bundle", "create", "-q", str(tmp / "prep.bundle"), "main"], cwd=ROOT, check=True)
         # Windows 에서 CRLF 로 체크아웃돼도 VM 에는 LF 로 올린다.
         (tmp / "job.sh").write_bytes((ROOT / "scripts/colab_job.sh").read_bytes().replace(b"\r\n", b"\n"))
         for name in ("prep.bundle", "job.sh"):
-            colab("upload", "-s", SESSION, tmp / name, f"/content/{name}")
+            colab("upload", "-s", SESSION, tmp / name, f"/content/{name}", timeout=600)
         if (LOCAL / "prep_eval").exists() and not args.check:
             with tarfile.open(tmp / "resume.tgz", "w:gz") as t:
                 t.add(LOCAL / "prep_eval", "prep_eval")
-            colab("upload", "-s", SESSION, tmp / "resume.tgz", "/content/resume.tgz")
+            colab("upload", "-s", SESSION, tmp / "resume.tgz", "/content/resume.tgz", timeout=600)
             python("import subprocess; subprocess.run(['tar', 'xzf', '/content/resume.tgz', '-C', '/content'], check=True)")
     job = ["check"] if args.check else ["run", *map(str, args.rounds)]
     # 이미 도는 작업이 있으면 두 번 시작하지 않는다.
@@ -88,7 +98,7 @@ subprocess.run(['tar', 'czf', '/content/out.tgz', '-C', '/content', 'prep_eval',
 """)
     LOCAL.mkdir(exist_ok=True)
     tgz = LOCAL / "out.tgz"
-    colab("download", "-s", SESSION, "/content/out.tgz", tgz)
+    colab("download", "-s", SESSION, "/content/out.tgz", tgz, timeout=600)
     with tarfile.open(tgz) as t:
         t.extractall(LOCAL, filter="data")
     tgz.unlink()
