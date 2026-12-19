@@ -12,7 +12,7 @@
 - **대조군 주의**: s11c는 1회차만 고객에게 직접 답하고 2·3회차는 SKIP. 설명서·README·영상에 표시했다. "학습이 없으면 직접 답한다"고 단정하지 말 것.
 - 설명서·README·`response_1.md`·`submission/traces/`(11건)를 채웠고 영상도 3회 수치로 다시 만들었다.
 - 재검증 **PASS** (`docs/reviews/review_2.md`, 필수 수정 없음). 설명서 PDF: `submission/explainer_ko.pdf` (A4 10쪽, `submission/make_pdf.py`로 생성. 설명서를 고치면 다시 만든다).
-- 남은 일: 제출 양식 확인, 저장소 공개 여부(사용자 결정, 공개하면 영상에 `--repo-url`), 제출. **마감 2026-12-21(월) 20:00 KST.**
+- 남은 일: 제출 양식 확인, aifactory와 Luma 등록 확인, 제출. 저장소는 사용자 결정으로 공개(2026-12-19), 제출 버전은 태그 `submission`, 영상 끝에 주소를 넣음(`--repo-url`). **마감 2026-12-21(월) 20:00 KST.**
 
 ---
 

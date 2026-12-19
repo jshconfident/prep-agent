@@ -30,6 +30,15 @@
 
 아침에 먼저 볼 결과물은 **오늘 한 장**(`outputs/<날짜>/today.md`)입니다. 판단, 이유, 바뀐 시간(전 → 후), 승인 결과를 한 페이지에 모았고, 모델이 아니라 실행 기록으로 만들어서 하지 않은 일을 적지 않습니다.
 
+### 제출물 (고정 버전: 태그 `submission`)
+| 제출물 | 위치 |
+|---|---|
+| 설명서 10쪽 | [`submission/explainer_ko.pdf`](submission/explainer_ko.pdf) |
+| 데모 영상 (3분 이내) | [`submission/video/prep_demo.mp4`](submission/video/prep_demo.mp4) |
+| 핵심 실행 기록 11건 (행동·침묵·거절 포함) | [`submission/traces/`](submission/traces/README.md) |
+| 평가 리포트 (13개 시나리오 × 3회) | [`reports/eval_20261219-185257.md`](reports/eval_20261219-185257.md) |
+| 예제 데이터와 시나리오 | [`data/sample/`](data/sample), [`scenarios/`](scenarios) |
+
 ---
 
 ## 빠른 시작 (약 10분)

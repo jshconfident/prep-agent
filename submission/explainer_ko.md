@@ -4,7 +4,7 @@
 
 - 작품명: **Prep** (회의 준비 비서)
 - 팀명: **bonvoyage**
-- 저장소: https://github.com/jshconfident/prep-agent (평가에 쓴 에이전트 코드: 커밋 `8f4fd11`. 이후 커밋은 문서·영상·평가 도구만 바꿨다)
+- 저장소: https://github.com/jshconfident/prep-agent (제출 고정 버전: 태그 `submission`. 평가에 쓴 에이전트 코드: 커밋 `8f4fd11`, 이후 커밋은 문서·영상·평가 도구만 바꿨다)
 - 핵심 기술: LangChain **Deep Agents** · LangGraph human-in-the-loop · 로컬 LLM Ollama `qwen3:8b` (외부 LLM API·키 없음)
 
 ---
