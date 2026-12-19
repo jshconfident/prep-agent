@@ -172,6 +172,11 @@ def build_content(report, report_name, repo_url=""):
     (right, total), (over, skip) = frac("판단 정확도"), frac("불필요 개입률")
     n_scen = len({s["scenario"] for s in report["scores"]})
     repeats = max(1, len(report["scores"]) // n_scen)
+    # 대조군이 매번 같은 행동을 한 것은 아니므로 몇 번이었는지 화면에 적는다.
+    direct = [any(not a["name"].endswith("calendar_event") and any("greenmart" in t for t in a["key"]) for a in s.get("proposed_detail", []))
+              for s in report["scores"] if s["scenario"].startswith("s11c_")]
+    always = all(direct)
+    control_note = "" if always else f"({len(direct)}회 중 {sum(direct)}회 직접 회신, 나머지는 답하지 않음)"
     never = "한 번도 개입하지 않았고" if over == "0" else f"{native(over)} 번 개입했고"
     sc = []
 
@@ -296,12 +301,12 @@ def build_content(report, report_name, repo_url=""):
 
     # 다음 날: 왼쪽이 배우지 않은 대조군, 오른쪽이 배운 뒤
     side = lambda m, cls, head, s: f'<div class="card {cls}" {s}>{head}<div class="meta">받는 사람 <b>{e(m["to"][0])}</b></div>{e(clip(m["body"], 84))}</div>'
-    sc.append((dict(chapter=3, foot=f"실행 {s11.name[-4:]}, 대조군 {s11c.name[-4:]}. 코드로 막는 범위는 실제로 거절한 회사까지입니다.", title="다음 날, 다시 말하지 않아도 내 방식대로",
+    sc.append((dict(chapter=3, foot=f"실행 {s11.name[-4:]}, 대조군 {s11c.name[-4:]}{control_note}. 코드로 막는 범위는 실제로 거절한 회사까지입니다.", title="다음 날, 다시 말하지 않아도 내 방식대로",
         body=f'<div class="card"><div class="meta">{e(mail120["from"]["name"])} (그린마트)의 새 메일</div>{e(mail120["body"])}</div><div class="two">'
         + side(control[0], "", tag("no", "no", "배우지 않은 대조군: 고객에게 직접 회신"), show(1)) + arrow(show(2))
         + side(learned[0], "after", tag("ok", "ok", "배운 뒤: 영업 담당에게 전달"), show(2, 0.2)) + "</div>"), [
         ("다음 날, 같은 고객이 견적을 요청합니다.", None),
-        ("배우지 않은 대조군은 고객에게 바로 답했습니다.", None),
+        ("배우지 않은 대조군은 고객에게 바로 답했습니다." if always else "배우지 않은 대조군은 이 실행에서 고객에게 바로 답했습니다.", None),
         ("거절을 배운 Prep은 영업 담당에게 전달합니다. 모델이 잊어도 코드가 막습니다.", "거절을 배운 프렙은 영업 담당에게 전달합니다. 모델이 잊어도 코드가 막습니다."),
     ]))
 
