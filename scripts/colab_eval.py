@@ -43,7 +43,14 @@ def colab(*args, code: str | None = None, check: bool = True, timeout: int = 180
 
 
 def python(code: str) -> str:
-    return colab("exec", "-s", SESSION, "--timeout", "120", code=code)
+    # VM 과의 연결이 가끔 끊겨 응답이 없다. 여기서 보내는 코드는 두 번 실행돼도 되는 것뿐이라 다시 시도한다.
+    for left in (2, 1, 0):
+        try:
+            return colab("exec", "-s", SESSION, "--timeout", "45", code=code, timeout=60)
+        except SystemExit as e:
+            if not left:
+                raise
+            print(f"다시 시도: {str(e).splitlines()[0]}", file=sys.stderr, flush=True)
 
 
 def start(args) -> None:
